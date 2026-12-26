@@ -17,24 +17,24 @@
 //! - **A∞-Algebras**: Associativity holds "up to homotopy"
 //! - **Derived Category**: Chain complexes up to quasi-isomorphism
 
-pub mod graded;
-pub mod chain_complex;
-pub mod dga;
-pub mod cohomology;
-pub mod quasi_iso;
-pub mod minimal_model;
-pub mod massey;
 pub mod a_infinity;
-pub mod derived;
 pub mod applications;
+pub mod chain_complex;
+pub mod cohomology;
+pub mod derived;
+pub mod dga;
+pub mod graded;
+pub mod massey;
+pub mod minimal_model;
+pub mod quasi_iso;
 
-pub use graded::*;
-pub use chain_complex::*;
-pub use dga::*;
-pub use cohomology::*;
-pub use quasi_iso::*;
-pub use minimal_model::*;
-pub use massey::*;
 pub use a_infinity::*;
-pub use derived::*;
 pub use applications::*;
+pub use chain_complex::*;
+pub use cohomology::*;
+pub use derived::*;
+pub use dga::*;
+pub use graded::*;
+pub use massey::*;
+pub use minimal_model::*;
+pub use quasi_iso::*;

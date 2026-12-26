@@ -1,10 +1,10 @@
 //! Minimal models: free DGA with trivial differential on generators.
 
-use serde::{Serialize, Deserialize};
-use crate::dga::{DGA, MultiplicationTable, DGAMorphism};
-use crate::cohomology::Cohomology;
 use crate::chain_complex::LinearMap;
+use crate::cohomology::Cohomology;
+use crate::dga::{DGAMorphism, MultiplicationTable, DGA};
 use crate::graded::GradedVectorSpace;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// A free graded commutative algebra on generators.
@@ -20,7 +20,10 @@ pub struct FreeGradedAlgebra {
 impl FreeGradedAlgebra {
     pub fn new(generator_degrees: Vec<i32>, generator_parity: Vec<bool>) -> Self {
         assert_eq!(generator_degrees.len(), generator_parity.len());
-        Self { generator_degrees, generator_parity }
+        Self {
+            generator_degrees,
+            generator_parity,
+        }
     }
 
     /// Exterior algebra on n generators of given degree.
@@ -103,10 +106,13 @@ impl MinimalModel {
         let nonzero_degs = cohomology.nonzero_degrees();
 
         // Stage 0: generators corresponding to cohomology
-        let generator_degrees: Vec<i32> = nonzero_degs.iter().flat_map(|&k| {
-            let b = cohomology.betti_number(k);
-            vec![k; b]
-        }).collect();
+        let generator_degrees: Vec<i32> = nonzero_degs
+            .iter()
+            .flat_map(|&k| {
+                let b = cohomology.betti_number(k);
+                vec![k; b]
+            })
+            .collect();
         let generator_parity = generator_degrees.iter().map(|&d| d % 2 == 1).collect();
         let generators = FreeGradedAlgebra::new(generator_degrees.clone(), generator_parity);
 
@@ -152,8 +158,7 @@ impl MinimalModel {
 
     /// Check if the model is indeed minimal (differential is zero).
     pub fn is_minimal(&self) -> bool {
-        self.dga.differential.is_empty() ||
-            self.dga.differential.values().all(|d| d.is_zero(1e-10))
+        self.dga.differential.is_empty() || self.dga.differential.values().all(|d| d.is_zero(1e-10))
     }
 
     /// The cohomology of the original DGA (isomorphic to this minimal model).
@@ -198,18 +203,34 @@ fn build_free_multiplication(
     for deg_p in dims.keys() {
         for deg_q in dims.keys() {
             let deg_r = deg_p + deg_q;
-            if deg_r > max_degree { continue; }
+            if deg_r > max_degree {
+                continue;
+            }
             let dp = *dims.get(deg_p).unwrap_or(&0);
             let dq = *dims.get(deg_q).unwrap_or(&0);
             let dr = *dims.get(&deg_r).unwrap_or(&0);
-            if dp == 0 || dq == 0 || dr == 0 { continue; }
+            if dp == 0 || dq == 0 || dr == 0 {
+                continue;
+            }
 
             let mut matrix = vec![vec![0.0; dp * dq]; dr];
 
             // For each pair of monomials in degrees p and q, compute their product
-            let mon_p: Vec<_> = monomials.iter().filter(|(d, _)| *d == *deg_p).cloned().collect();
-            let mon_q: Vec<_> = monomials.iter().filter(|(d, _)| *d == *deg_q).cloned().collect();
-            let mon_r: Vec<_> = monomials.iter().filter(|(d, _)| *d == deg_r).cloned().collect();
+            let mon_p: Vec<_> = monomials
+                .iter()
+                .filter(|(d, _)| *d == *deg_p)
+                .cloned()
+                .collect();
+            let mon_q: Vec<_> = monomials
+                .iter()
+                .filter(|(d, _)| *d == *deg_q)
+                .cloned()
+                .collect();
+            let mon_r: Vec<_> = monomials
+                .iter()
+                .filter(|(d, _)| *d == deg_r)
+                .cloned()
+                .collect();
 
             for (ip, (_, mask_p)) in mon_p.iter().enumerate() {
                 for (iq, (_, mask_q)) in mon_q.iter().enumerate() {
@@ -223,14 +244,21 @@ fn build_free_multiplication(
                             break;
                         }
                     }
-                    if !valid { continue; }
+                    if !valid {
+                        continue;
+                    }
 
                     // Find product degree and sign
-                    let prod_deg: i32 = generators.generator_degrees.iter().enumerate()
+                    let prod_deg: i32 = generators
+                        .generator_degrees
+                        .iter()
+                        .enumerate()
                         .filter(|(i, _)| product_mask & (1 << i) != 0)
                         .map(|(_, &d)| d)
                         .sum();
-                    if prod_deg != deg_r { continue; }
+                    if prod_deg != deg_r {
+                        continue;
+                    }
 
                     // Compute Koszul sign
                     let sign = compute_koszul_sign_for_product(

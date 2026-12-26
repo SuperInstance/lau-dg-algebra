@@ -1,8 +1,8 @@
 //! Differential Graded Algebra (DGA): graded algebra + differential d with d²=0 and Leibniz rule.
 
-use serde::{Serialize, Deserialize};
-use crate::graded::{GradedVectorSpace, koszul_sign};
 use crate::chain_complex::{ChainComplex, LinearMap};
+use crate::graded::{koszul_sign, GradedVectorSpace};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// Multiplication table for a graded algebra.
@@ -21,7 +21,9 @@ impl MultiplicationTable {
     }
 
     pub fn empty() -> Self {
-        Self { tables: HashMap::new() }
+        Self {
+            tables: HashMap::new(),
+        }
     }
 
     /// Multiply two homogeneous vectors.
@@ -56,7 +58,11 @@ impl DGA {
         differential: HashMap<i32, LinearMap>,
         multiplication: MultiplicationTable,
     ) -> Self {
-        Self { graded_vs, differential, multiplication }
+        Self {
+            graded_vs,
+            differential,
+            multiplication,
+        }
     }
 
     /// Check d² = 0.
@@ -142,7 +148,9 @@ impl DGA {
                     rhs[k] += sign * a_db[k];
                 }
 
-                if d_ab.len() != rhs.len() { return false; }
+                if d_ab.len() != rhs.len() {
+                    return false;
+                }
                 for k in 0..d_ab.len() {
                     if (d_ab[k] - rhs[k]).abs() > tol {
                         return false;
@@ -163,13 +171,19 @@ impl DGA {
             for j in 0..dim_b {
                 for k in 0..dim_c {
                     let a = {
-                        let mut v = vec![0.0; dim_a]; v[i] = 1.0; v
+                        let mut v = vec![0.0; dim_a];
+                        v[i] = 1.0;
+                        v
                     };
                     let b = {
-                        let mut v = vec![0.0; dim_b]; v[j] = 1.0; v
+                        let mut v = vec![0.0; dim_b];
+                        v[j] = 1.0;
+                        v
                     };
                     let c = {
-                        let mut v = vec![0.0; dim_c]; v[k] = 1.0; v
+                        let mut v = vec![0.0; dim_c];
+                        v[k] = 1.0;
+                        v
                     };
 
                     // (a·b)·c
@@ -192,7 +206,9 @@ impl DGA {
                         None => continue,
                     };
 
-                    if ab_c.len() != a_bc.len() { return false; }
+                    if ab_c.len() != a_bc.len() {
+                        return false;
+                    }
                     for m in 0..ab_c.len() {
                         if (ab_c[m] - a_bc[m]).abs() > tol {
                             return false;
@@ -217,17 +233,29 @@ impl DGA {
 
         for i in 0..dim_a {
             for j in 0..dim_b {
-                let a = { let mut v = vec![0.0; dim_a]; v[i] = 1.0; v };
-                let b = { let mut v = vec![0.0; dim_b]; v[j] = 1.0; v };
+                let a = {
+                    let mut v = vec![0.0; dim_a];
+                    v[i] = 1.0;
+                    v
+                };
+                let b = {
+                    let mut v = vec![0.0; dim_b];
+                    v[j] = 1.0;
+                    v
+                };
 
                 let ab = match self.multiplication.multiply(deg_a, &a, deg_b, &b) {
-                    Some(x) => x, None => continue,
+                    Some(x) => x,
+                    None => continue,
                 };
                 let ba = match self.multiplication.multiply(deg_b, &b, deg_a, &a) {
-                    Some(x) => x, None => continue,
+                    Some(x) => x,
+                    None => continue,
                 };
 
-                if ab.len() != ba.len() { return false; }
+                if ab.len() != ba.len() {
+                    return false;
+                }
                 for k in 0..ab.len() {
                     if (ab[k] - sign * ba[k]).abs() > tol {
                         return false;
@@ -241,29 +269,47 @@ impl DGA {
     /// The unit element (if it exists in degree 0).
     pub fn check_unit(&self, tol: f64) -> bool {
         let dim0 = self.graded_vs.dim(0);
-        if dim0 == 0 { return false; }
+        if dim0 == 0 {
+            return false;
+        }
 
         // Try to find a unit in degree 0
         'outer: for i in 0..dim0 {
-            let e = { let mut v = vec![0.0; dim0]; v[i] = 1.0; v };
+            let e = {
+                let mut v = vec![0.0; dim0];
+                v[i] = 1.0;
+                v
+            };
 
             for &deg in self.graded_vs.degrees().iter() {
                 let dim_k = self.graded_vs.dim(deg);
                 for j in 0..dim_k {
-                    let x = { let mut v = vec![0.0; dim_k]; v[j] = 1.0; v };
+                    let x = {
+                        let mut v = vec![0.0; dim_k];
+                        v[j] = 1.0;
+                        v
+                    };
 
                     // e · x should equal x
                     if let Some(ex) = self.multiplication.multiply(0, &e, deg, &x) {
-                        if ex.len() != x.len() { continue 'outer; }
+                        if ex.len() != x.len() {
+                            continue 'outer;
+                        }
                         for k in 0..x.len() {
-                            if (ex[k] - x[k]).abs() > tol { continue 'outer; }
+                            if (ex[k] - x[k]).abs() > tol {
+                                continue 'outer;
+                            }
                         }
                     }
                     // x · e should equal x
                     if let Some(xe) = self.multiplication.multiply(deg, &x, 0, &e) {
-                        if xe.len() != x.len() { continue 'outer; }
+                        if xe.len() != x.len() {
+                            continue 'outer;
+                        }
                         for k in 0..x.len() {
-                            if (xe[k] - x[k]).abs() > tol { continue 'outer; }
+                            if (xe[k] - x[k]).abs() > tol {
+                                continue 'outer;
+                            }
                         }
                     }
                 }
@@ -300,7 +346,9 @@ impl DGAMorphism {
                     let rhs = d_t.compose(f_k);
                     let diff = lhs.add(&rhs.scale(-1.0));
                     if let Some(ref d) = diff {
-                        if !d.is_zero(tol) { return false; }
+                        if !d.is_zero(tol) {
+                            return false;
+                        }
                     }
                 }
             }
@@ -309,7 +357,14 @@ impl DGAMorphism {
     }
 
     /// Check that the morphism respects multiplication.
-    pub fn check_algebra_map(&self, source: &DGA, target: &DGA, deg_a: i32, deg_b: i32, tol: f64) -> bool {
+    pub fn check_algebra_map(
+        &self,
+        source: &DGA,
+        target: &DGA,
+        deg_a: i32,
+        deg_b: i32,
+        tol: f64,
+    ) -> bool {
         let dim_a = source.graded_vs.dim(deg_a);
         let dim_b = source.graded_vs.dim(deg_b);
         let f_a = match self.maps.get(&deg_a) {
@@ -327,8 +382,16 @@ impl DGAMorphism {
 
         for i in 0..dim_a {
             for j in 0..dim_b {
-                let a = { let mut v = vec![0.0; dim_a]; v[i] = 1.0; v };
-                let b = { let mut v = vec![0.0; dim_b]; v[j] = 1.0; v };
+                let a = {
+                    let mut v = vec![0.0; dim_a];
+                    v[i] = 1.0;
+                    v
+                };
+                let b = {
+                    let mut v = vec![0.0; dim_b];
+                    v[j] = 1.0;
+                    v
+                };
 
                 // f(a) · f(b) in target
                 let fa = f_a.apply(&a);
@@ -345,7 +408,9 @@ impl DGAMorphism {
                 };
                 let f_ab_val = f_ab.apply(&ab);
 
-                if fa_fb.len() != f_ab_val.len() { return false; }
+                if fa_fb.len() != f_ab_val.len() {
+                    return false;
+                }
                 for k in 0..fa_fb.len() {
                     if (fa_fb[k] - f_ab_val[k]).abs() > tol {
                         return false;

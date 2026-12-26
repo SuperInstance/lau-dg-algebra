@@ -1,8 +1,8 @@
 //! Cohomology: H(d) = ker(d)/im(d) as a graded algebra.
 
-use serde::{Serialize, Deserialize};
 use crate::chain_complex::{ChainComplex, LinearMap};
 use crate::dga::DGA;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// Computed cohomology of a DGA or chain complex.
@@ -36,7 +36,11 @@ impl Cohomology {
                 0
             };
 
-            let b = if ker_d >= im_d_prev { ker_d - im_d_prev } else { 0 };
+            let b = if ker_d >= im_d_prev {
+                ker_d - im_d_prev
+            } else {
+                0
+            };
             betti.insert(k, b);
 
             // Find representatives (kernel vectors)
@@ -80,7 +84,8 @@ impl Cohomology {
 
     /// Euler characteristic from cohomology: Σ (-1)ᵏ βₖ.
     pub fn euler_characteristic(&self) -> i64 {
-        self.betti.iter()
+        self.betti
+            .iter()
             .map(|(&k, &b)| ((-1i64).pow(k as u32)) * b as i64)
             .sum()
     }
@@ -109,7 +114,9 @@ impl Cohomology {
 
     /// Degrees where cohomology is nonzero.
     pub fn nonzero_degrees(&self) -> Vec<i32> {
-        let mut ds: Vec<i32> = self.betti.iter()
+        let mut ds: Vec<i32> = self
+            .betti
+            .iter()
             .filter(|(_, &b)| b > 0)
             .map(|(&k, _)| k)
             .collect();
@@ -215,9 +222,9 @@ fn find_kernel_basis(map: &LinearMap, domain_dim: usize) -> Vec<Vec<f64>> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LongExactSequence {
     /// Maps: Hᵏ(A) → Hᵏ(B), Hᵏ(B) → Hᵏ(C), Hᵏ(C) → Hᵏ⁺¹(A)
-    pub i_star: HashMap<i32, LinearMap>,  // inclusion induced
-    pub p_star: HashMap<i32, LinearMap>,  // projection induced
-    pub delta: HashMap<i32, LinearMap>,   // connecting homomorphism
+    pub i_star: HashMap<i32, LinearMap>, // inclusion induced
+    pub p_star: HashMap<i32, LinearMap>, // projection induced
+    pub delta: HashMap<i32, LinearMap>,  // connecting homomorphism
 }
 
 #[cfg(test)]

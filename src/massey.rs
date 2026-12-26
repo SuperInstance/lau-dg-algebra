@@ -1,8 +1,8 @@
 //! Massey products: higher-order cohomology operations.
 
-use serde::{Serialize, Deserialize};
-use crate::dga::DGA;
 use crate::chain_complex::LinearMap;
+use crate::dga::DGA;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// A Massey product ⟨α₁, α₂, ..., αₙ⟩ is a higher-order cohomology operation.
@@ -96,13 +96,15 @@ impl TripleMasseyProduct {
         // ⟨α,β,γ⟩ = (-1)^{|α|-1} a₁₂·γ + (-1)^{|α|} α·a₂₃
         let sign = if deg_a % 2 == 0 { 1.0 } else { -1.0 };
 
-        let a12_gamma = dga.multiplication.multiply(
-            deg_ab - 1, &a12, deg_c, gamma,
-        ).unwrap_or_default();
+        let a12_gamma = dga
+            .multiplication
+            .multiply(deg_ab - 1, &a12, deg_c, gamma)
+            .unwrap_or_default();
 
-        let alpha_a23 = dga.multiplication.multiply(
-            deg_a, alpha, deg_bc - 1, &a23,
-        ).unwrap_or_default();
+        let alpha_a23 = dga
+            .multiplication
+            .multiply(deg_a, alpha, deg_bc - 1, &a23)
+            .unwrap_or_default();
 
         let result_deg = deg_a + deg_b + deg_c - 1;
         let max_len = a12_gamma.len().max(alpha_a23.len());
@@ -289,14 +291,18 @@ mod tests {
         tables2.insert((1, 0), LinearMap::from_rows(vec![vec![1.0]]));
         tables2.insert((1, 1), LinearMap::from_rows(vec![vec![0.0]]));
 
-        DGA::new(gvs2, HashMap::new(), crate::dga::MultiplicationTable::new(tables2))
+        DGA::new(
+            gvs2,
+            HashMap::new(),
+            crate::dga::MultiplicationTable::new(tables2),
+        )
     }
 
     #[test]
     fn test_massey_trivial_product() {
         let dga = make_ext_dga_trivial_d();
         let one = vec![1.0]; // degree 0
-        let x = vec![1.0];   // degree 1
+        let x = vec![1.0]; // degree 1
 
         // ⟨1, x, 1⟩: 1·x = x, x·1 = x, both are cocycles (d=0)
         // But we need a primitive of x, which doesn't exist (V⁻¹ doesn't exist)
@@ -353,11 +359,7 @@ mod tests {
 
     #[test]
     fn test_massey_result_degree() {
-        let cocycles: Vec<(i32, Vec<f64>)> = vec![
-            (1, vec![1.0]),
-            (1, vec![1.0]),
-            (1, vec![1.0]),
-        ];
+        let cocycles: Vec<(i32, Vec<f64>)> = vec![(1, vec![1.0]), (1, vec![1.0]), (1, vec![1.0])];
         assert_eq!(MasseyProduct::result_degree(&cocycles), 3 - 2); // = 1
     }
 

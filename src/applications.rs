@@ -1,10 +1,10 @@
 //! Applications: unify all cohomology theories in the ecosystem as DGAs.
 
-use serde::{Serialize, Deserialize};
-use crate::dga::{DGA, MultiplicationTable};
 use crate::chain_complex::LinearMap;
 use crate::cohomology::Cohomology;
+use crate::dga::{MultiplicationTable, DGA};
 use crate::graded::GradedVectorSpace;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// De Rham cohomology as a DGA.
@@ -32,7 +32,10 @@ impl DeRhamDGA {
         // We use a simplified version: d = 0 (giving cohomology = the algebra itself)
         let dga = DGA::new(gvs, HashMap::new(), Self::exterior_multiplication(dim));
 
-        Self { manifold_dim: dim, dga }
+        Self {
+            manifold_dim: dim,
+            dga,
+        }
     }
 
     /// Build the wedge product for the exterior algebra on dim generators.
@@ -45,7 +48,9 @@ impl DeRhamDGA {
         for deg_p in 0..=dim as i32 {
             for deg_q in 0..=dim as i32 {
                 let deg_r = deg_p + deg_q;
-                if deg_r > dim as i32 { continue; }
+                if deg_r > dim as i32 {
+                    continue;
+                }
 
                 let subs_p = subsets_by_degree.get(&deg_p).cloned().unwrap_or_default();
                 let subs_q = subsets_by_degree.get(&deg_q).cloned().unwrap_or_default();
@@ -54,14 +59,18 @@ impl DeRhamDGA {
                 let dp = subs_p.len();
                 let dq = subs_q.len();
                 let dr = subs_r.len();
-                if dp == 0 || dq == 0 || dr == 0 { continue; }
+                if dp == 0 || dq == 0 || dr == 0 {
+                    continue;
+                }
 
                 let mut matrix = vec![vec![0.0; dp * dq]; dr];
 
                 for (ip, sp) in subs_p.iter().enumerate() {
                     for (iq, sq) in subs_q.iter().enumerate() {
                         // Check: no common elements (exterior algebra)
-                        if sp & sq != 0 { continue; }
+                        if sp & sq != 0 {
+                            continue;
+                        }
 
                         let product = sp | sq;
                         let sign = wedge_sign(*sp, *sq);
@@ -154,7 +163,10 @@ impl HodgeDecomposition {
             harmonic.insert(k, dim_k); // With zero Laplacian, everything is harmonic
             star_dims.insert(k, binomial(n, n - k as usize));
         }
-        Self { harmonic_dimensions: harmonic, hodge_star_dims: star_dims }
+        Self {
+            harmonic_dimensions: harmonic,
+            hodge_star_dims: star_dims,
+        }
     }
 
     /// Hodge decomposition: Ωᵏ = ℋᵏ ⊕ im(d) ⊕ im(d*)
@@ -163,7 +175,9 @@ impl HodgeDecomposition {
         for (&k, &h) in &self.harmonic_dimensions {
             let total = total_dims.get(&k).copied().unwrap_or(0);
             // harmonic ≤ total
-            if h > total { return false; }
+            if h > total {
+                return false;
+            }
         }
         true
     }
@@ -216,9 +230,14 @@ impl UnifiedCohomology {
             self.de_rham.as_ref().map(|dr| dr.cohomology().betti),
             self.sheaf.as_ref().map(|s| s.cohomology().betti),
             self.hodge.as_ref().map(|h| h.harmonic_dimensions.clone()),
-        ].into_iter().flatten().collect();
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
 
-        if betti_sets.len() < 2 { return true; }
+        if betti_sets.len() < 2 {
+            return true;
+        }
 
         for i in 1..betti_sets.len() {
             if !betti_sets_compatible(&betti_sets[0], &betti_sets[i]) {
@@ -230,27 +249,37 @@ impl UnifiedCohomology {
 
     /// Euler characteristic from all theories.
     pub fn euler_characteristic(&self) -> Option<i64> {
-        self.de_rham.as_ref().map(|dr| dr.cohomology().euler_characteristic())
+        self.de_rham
+            .as_ref()
+            .map(|dr| dr.cohomology().euler_characteristic())
     }
 }
 
 fn betti_sets_compatible(a: &HashMap<i32, usize>, b: &HashMap<i32, usize>) -> bool {
     for (&k, &va) in a {
         if let Some(&vb) = b.get(&k) {
-            if va != vb { return false; }
+            if va != vb {
+                return false;
+            }
         }
     }
     for (&k, &vb) in b {
         if let Some(&va) = a.get(&k) {
-            if va != vb { return false; }
+            if va != vb {
+                return false;
+            }
         }
     }
     true
 }
 
 fn binomial(n: usize, k: usize) -> usize {
-    if k > n { return 0; }
-    if k == 0 || k == n { return 1; }
+    if k > n {
+        return 0;
+    }
+    if k == 0 || k == n {
+        return 1;
+    }
     let k = k.min(n - k);
     let mut result = 1usize;
     for i in 0..k {
@@ -396,9 +425,7 @@ mod tests {
 
     #[test]
     fn test_unified_compatibility() {
-        let u = UnifiedCohomology::new()
-            .with_de_rham(2)
-            .with_hodge(2);
+        let u = UnifiedCohomology::new().with_de_rham(2).with_hodge(2);
         assert!(u.check_compatibility());
     }
 

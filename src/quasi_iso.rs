@@ -1,18 +1,13 @@
 //! Quasi-isomorphisms: DGA maps inducing isomorphism on cohomology.
 
-use serde::{Serialize, Deserialize};
-use crate::dga::{DGA, DGAMorphism};
-use crate::cohomology::Cohomology;
 use crate::chain_complex::LinearMap;
+use crate::cohomology::Cohomology;
+use crate::dga::{DGAMorphism, DGA};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// Check if a DGA morphism induces an isomorphism on cohomology.
-pub fn is_quasi_isomorphism(
-    source: &DGA,
-    target: &DGA,
-    morphism: &DGAMorphism,
-    tol: f64,
-) -> bool {
+pub fn is_quasi_isomorphism(source: &DGA, target: &DGA, morphism: &DGAMorphism, tol: f64) -> bool {
     // 1. Must be a chain map
     if !morphism.check_chain_map(source, target, tol) {
         return false;
@@ -23,7 +18,9 @@ pub fn is_quasi_isomorphism(
     let h_target = Cohomology::from_dga(target);
 
     // Check that induced maps on cohomology are isomorphisms
-    let all_degrees: std::collections::HashSet<i32> = h_source.betti.keys()
+    let all_degrees: std::collections::HashSet<i32> = h_source
+        .betti
+        .keys()
         .chain(h_target.betti.keys())
         .copied()
         .collect();
@@ -59,10 +56,8 @@ pub fn are_quasi_isomorphic(dga_a: &DGA, dga_b: &DGA) -> bool {
         return false;
     }
 
-    let all_degrees: std::collections::HashSet<i32> = h_a.betti.keys()
-        .chain(h_b.betti.keys())
-        .copied()
-        .collect();
+    let all_degrees: std::collections::HashSet<i32> =
+        h_a.betti.keys().chain(h_b.betti.keys()).copied().collect();
 
     for &k in &all_degrees {
         if h_a.betti_number(k) != h_b.betti_number(k) {
@@ -83,12 +78,7 @@ pub struct QuasiIsomorphism {
 
 impl QuasiIsomorphism {
     /// Construct and verify a quasi-isomorphism.
-    pub fn new(
-        source: &DGA,
-        target: &DGA,
-        morphism: DGAMorphism,
-        tol: f64,
-    ) -> Option<Self> {
+    pub fn new(source: &DGA, target: &DGA, morphism: DGAMorphism, tol: f64) -> Option<Self> {
         if !is_quasi_isomorphism(source, target, &morphism, tol) {
             return None;
         }
@@ -218,13 +208,20 @@ mod tests {
         tables.insert((1, 0), LinearMap::from_rows(vec![vec![1.0]]));
         tables.insert((1, 1), LinearMap::from_rows(vec![vec![0.0]]));
 
-        DGA::new(gvs, HashMap::new(), crate::dga::MultiplicationTable::new(tables))
+        DGA::new(
+            gvs,
+            HashMap::new(),
+            crate::dga::MultiplicationTable::new(tables),
+        )
     }
 
     #[test]
     fn test_identity_is_quasi_iso() {
         let dga = make_ext_dga();
-        let id_maps: HashMap<i32, LinearMap> = dga.graded_vs.dimensions.iter()
+        let id_maps: HashMap<i32, LinearMap> = dga
+            .graded_vs
+            .dimensions
+            .iter()
             .map(|(&k, &d)| (k, LinearMap::identity(d)))
             .collect();
         let morphism = DGAMorphism::new(id_maps);
@@ -245,7 +242,11 @@ mod tests {
         let mut dims = HashMap::new();
         dims.insert(0, 2);
         let gvs = GradedVectorSpace::new(dims);
-        let dga_b = DGA::new(gvs, HashMap::new(), crate::dga::MultiplicationTable::empty());
+        let dga_b = DGA::new(
+            gvs,
+            HashMap::new(),
+            crate::dga::MultiplicationTable::empty(),
+        );
 
         assert!(!are_quasi_isomorphic(&dga_a, &dga_b));
     }
@@ -253,7 +254,10 @@ mod tests {
     #[test]
     fn test_quasi_isomorphism_new() {
         let dga = make_ext_dga();
-        let id_maps: HashMap<i32, LinearMap> = dga.graded_vs.dimensions.iter()
+        let id_maps: HashMap<i32, LinearMap> = dga
+            .graded_vs
+            .dimensions
+            .iter()
             .map(|(&k, &d)| (k, LinearMap::identity(d)))
             .collect();
         let morphism = DGAMorphism::new(id_maps);
@@ -264,7 +268,10 @@ mod tests {
     #[test]
     fn test_quasi_isomorphism_verify() {
         let dga = make_ext_dga();
-        let id_maps: HashMap<i32, LinearMap> = dga.graded_vs.dimensions.iter()
+        let id_maps: HashMap<i32, LinearMap> = dga
+            .graded_vs
+            .dimensions
+            .iter()
             .map(|(&k, &d)| (k, LinearMap::identity(d)))
             .collect();
         let morphism = DGAMorphism::new(id_maps);
@@ -275,7 +282,10 @@ mod tests {
     #[test]
     fn test_homotopy_trivial() {
         let dga = make_ext_dga();
-        let id_maps: HashMap<i32, LinearMap> = dga.graded_vs.dimensions.iter()
+        let id_maps: HashMap<i32, LinearMap> = dga
+            .graded_vs
+            .dimensions
+            .iter()
             .map(|(&k, &d)| (k, LinearMap::identity(d)))
             .collect();
         let f = DGAMorphism::new(id_maps.clone());
@@ -293,7 +303,11 @@ mod tests {
         dims.insert(0, 1);
         dims.insert(1, 2);
         let gvs = GradedVectorSpace::new(dims);
-        let dga_b = DGA::new(gvs, HashMap::new(), crate::dga::MultiplicationTable::empty());
+        let dga_b = DGA::new(
+            gvs,
+            HashMap::new(),
+            crate::dga::MultiplicationTable::empty(),
+        );
 
         let mut maps = HashMap::new();
         maps.insert(0, LinearMap::identity(1));

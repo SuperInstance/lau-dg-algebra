@@ -1,6 +1,6 @@
 //! Graded vector spaces: V = ⊕Vᵏ with degree-k components.
 
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// A homogeneous element of a graded vector space.
@@ -16,7 +16,11 @@ pub struct GradedElement {
 
 impl GradedElement {
     pub fn new(coeff: f64, degree: i32, index: usize) -> Self {
-        Self { coeff, degree, index }
+        Self {
+            coeff,
+            degree,
+            index,
+        }
     }
 
     /// The degree |a| of this element.
@@ -26,7 +30,11 @@ impl GradedElement {
 
     /// Scale by a scalar.
     pub fn scale(&self, s: f64) -> Self {
-        Self { coeff: self.coeff * s, degree: self.degree, index: self.index }
+        Self {
+            coeff: self.coeff * s,
+            degree: self.degree,
+            index: self.index,
+        }
     }
 }
 
@@ -51,7 +59,9 @@ impl GradedVectorSpace {
 
     /// The zero graded vector space.
     pub fn zero() -> Self {
-        Self { dimensions: HashMap::new() }
+        Self {
+            dimensions: HashMap::new(),
+        }
     }
 
     /// Dimension of the degree-k component.
@@ -87,9 +97,7 @@ impl GradedVectorSpace {
 
     /// Shift: V[n]ᵏ = Vᵏ⁻ⁿ (suspension/desuspension).
     pub fn shift(&self, n: i32) -> Self {
-        let dims = self.dimensions.iter()
-            .map(|(&k, &d)| (k + n, d))
-            .collect();
+        let dims = self.dimensions.iter().map(|(&k, &d)| (k + n, d)).collect();
         Self::new(dims)
     }
 
@@ -112,14 +120,17 @@ impl GradedVectorSpace {
 
     /// The Euler characteristic: Σ (-1)ᵏ dim(Vᵏ).
     pub fn euler_characteristic(&self) -> i64 {
-        self.dimensions.iter()
+        self.dimensions
+            .iter()
             .map(|(&k, &d)| ((-1i64).pow(k as u32)) * d as i64)
             .sum()
     }
 
     /// Truncate to degrees in [lo, hi].
     pub fn truncate(&self, lo: i32, hi: i32) -> Self {
-        let dims = self.dimensions.iter()
+        let dims = self
+            .dimensions
+            .iter()
             .filter(|(&k, _)| k >= lo && k <= hi)
             .map(|(&k, &d)| (k, d))
             .collect();
@@ -141,7 +152,10 @@ impl GradedVec {
     }
 
     pub fn zero(degree: i32, dim: usize) -> Self {
-        Self { degree, data: vec![0.0; dim] }
+        Self {
+            degree,
+            data: vec![0.0; dim],
+        }
     }
 
     pub fn dim(&self) -> usize {
@@ -149,7 +163,10 @@ impl GradedVec {
     }
 
     pub fn scale(&self, s: f64) -> Self {
-        Self { degree: self.degree, data: self.data.iter().map(|x| x * s).collect() }
+        Self {
+            degree: self.degree,
+            data: self.data.iter().map(|x| x * s).collect(),
+        }
     }
 
     pub fn add(&self, other: &Self) -> Option<Self> {
@@ -158,7 +175,12 @@ impl GradedVec {
         }
         Some(Self {
             degree: self.degree,
-            data: self.data.iter().zip(&other.data).map(|(a, b)| a + b).collect(),
+            data: self
+                .data
+                .iter()
+                .zip(&other.data)
+                .map(|(a, b)| a + b)
+                .collect(),
         })
     }
 
@@ -183,7 +205,9 @@ impl GeneralGradedVec {
     }
 
     pub fn zero() -> Self {
-        Self { components: HashMap::new() }
+        Self {
+            components: HashMap::new(),
+        }
     }
 
     pub fn homogeneous(degree: i32, data: Vec<f64>) -> Self {
@@ -207,7 +231,9 @@ impl GeneralGradedVec {
 
     pub fn scale(&self, s: f64) -> Self {
         Self {
-            components: self.components.iter()
+            components: self
+                .components
+                .iter()
                 .map(|(&k, v)| (k, v.iter().map(|x| x * s).collect()))
                 .collect(),
         }
@@ -218,7 +244,9 @@ impl GeneralGradedVec {
     }
 
     pub fn is_zero(&self) -> bool {
-        self.components.values().all(|v| v.iter().all(|x| x.abs() < 1e-12))
+        self.components
+            .values()
+            .all(|v| v.iter().all(|x| x.abs() < 1e-12))
     }
 
     pub fn degrees(&self) -> Vec<i32> {
@@ -229,14 +257,16 @@ impl GeneralGradedVec {
 
     /// The top degree with nonzero component.
     pub fn top_degree(&self) -> Option<i32> {
-        self.degrees().into_iter()
+        self.degrees()
+            .into_iter()
             .filter(|&k| !self.components[&k].iter().all(|x| x.abs() < 1e-12))
             .last()
     }
 
     /// The bottom degree with nonzero component.
     pub fn bottom_degree(&self) -> Option<i32> {
-        self.degrees().into_iter()
+        self.degrees()
+            .into_iter()
             .filter(|&k| !self.components[&k].iter().all(|x| x.abs() < 1e-12))
             .next()
     }
@@ -244,7 +274,11 @@ impl GeneralGradedVec {
 
 /// Koszul sign: (-1)^{|a||b|}.
 pub fn koszul_sign(deg_a: i32, deg_b: i32) -> f64 {
-    if (deg_a * deg_b) % 2 == 0 { 1.0 } else { -1.0 }
+    if (deg_a * deg_b) % 2 == 0 {
+        1.0
+    } else {
+        -1.0
+    }
 }
 
 #[cfg(test)]
@@ -334,9 +368,9 @@ mod tests {
         let v2 = GradedVectorSpace::new(d2);
 
         let tensor = v1.tensor_product(&v2);
-        assert_eq!(tensor.dim(0), 6);  // 2*3
-        assert_eq!(tensor.dim(1), 7);  // 2*2 + 1*3
-        assert_eq!(tensor.dim(2), 2);  // 1*2
+        assert_eq!(tensor.dim(0), 6); // 2*3
+        assert_eq!(tensor.dim(1), 7); // 2*2 + 1*3
+        assert_eq!(tensor.dim(2), 2); // 1*2
     }
 
     #[test]

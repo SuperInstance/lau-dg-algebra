@@ -1,6 +1,6 @@
 //! Chain complexes: ... → Vⁿ → Vⁿ⁺¹ → ... with d² = 0.
 
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// A linear map from Vᵏ (dim `domain_dim`) to Vᵏ⁺¹ (dim `codomain_dim`),
@@ -32,7 +32,11 @@ impl LinearMap {
     pub fn from_rows(rows: Vec<Vec<f64>>) -> Self {
         let codomain_dim = rows.len();
         let domain_dim = if codomain_dim > 0 { rows[0].len() } else { 0 };
-        Self { domain_dim, codomain_dim, entries: rows }
+        Self {
+            domain_dim,
+            codomain_dim,
+            entries: rows,
+        }
     }
 
     /// Apply to a vector.
@@ -61,7 +65,9 @@ impl LinearMap {
 
     /// Check if this map is (approximately) zero.
     pub fn is_zero(&self, tol: f64) -> bool {
-        self.entries.iter().all(|row| row.iter().all(|x| x.abs() < tol))
+        self.entries
+            .iter()
+            .all(|row| row.iter().all(|x| x.abs() < tol))
     }
 
     /// Scale the map.
@@ -69,7 +75,9 @@ impl LinearMap {
         Self {
             domain_dim: self.domain_dim,
             codomain_dim: self.codomain_dim,
-            entries: self.entries.iter()
+            entries: self
+                .entries
+                .iter()
                 .map(|row| row.iter().map(|x| x * s).collect())
                 .collect(),
         }
@@ -83,7 +91,10 @@ impl LinearMap {
         Some(Self {
             domain_dim: self.domain_dim,
             codomain_dim: self.codomain_dim,
-            entries: self.entries.iter().zip(&other.entries)
+            entries: self
+                .entries
+                .iter()
+                .zip(&other.entries)
                 .map(|(r1, r2)| r1.iter().zip(r2).map(|(a, b)| a + b).collect())
                 .collect(),
         })
@@ -93,7 +104,9 @@ impl LinearMap {
     pub fn rank(&self) -> usize {
         let mut mat = self.entries.clone();
         let rows = mat.len();
-        if rows == 0 { return 0; }
+        if rows == 0 {
+            return 0;
+        }
         let cols = mat[0].len();
         let mut pivot_row = 0;
         for col in 0..cols {
@@ -133,7 +146,11 @@ impl LinearMap {
                 entries[j][i] = self.entries[i][j];
             }
         }
-        Self { domain_dim: self.codomain_dim, codomain_dim: self.domain_dim, entries }
+        Self {
+            domain_dim: self.codomain_dim,
+            codomain_dim: self.domain_dim,
+            entries,
+        }
     }
 
     /// Kernel dimension = domain_dim - rank.
@@ -158,11 +175,11 @@ pub struct ChainComplex {
 }
 
 impl ChainComplex {
-    pub fn new(
-        dimensions: HashMap<i32, usize>,
-        differentials: HashMap<i32, LinearMap>,
-    ) -> Self {
-        Self { dimensions, differentials }
+    pub fn new(dimensions: HashMap<i32, usize>, differentials: HashMap<i32, LinearMap>) -> Self {
+        Self {
+            dimensions,
+            differentials,
+        }
     }
 
     /// Check that d² = 0 for all degrees.
@@ -222,8 +239,12 @@ impl ChainComplex {
             *dims.entry(k).or_insert(0) += d;
         }
         let mut diffs = HashMap::new();
-        let all_degrees: std::collections::HashSet<i32> = 
-            self.differentials.keys().chain(other.differentials.keys()).copied().collect();
+        let all_degrees: std::collections::HashSet<i32> = self
+            .differentials
+            .keys()
+            .chain(other.differentials.keys())
+            .copied()
+            .collect();
         for &k in &all_degrees {
             let d1 = self.differentials.get(&k);
             let d2 = other.differentials.get(&k);
@@ -243,10 +264,21 @@ impl ChainComplex {
                             entries[a.codomain_dim + i][a.domain_dim + j] = b.entries[i][j];
                         }
                     }
-                    diffs.insert(k, LinearMap { domain_dim: n, codomain_dim: m, entries });
+                    diffs.insert(
+                        k,
+                        LinearMap {
+                            domain_dim: n,
+                            codomain_dim: m,
+                            entries,
+                        },
+                    );
                 }
-                (Some(a), None) => { diffs.insert(k, a.clone()); }
-                (None, Some(b)) => { diffs.insert(k, b.clone()); }
+                (Some(a), None) => {
+                    diffs.insert(k, a.clone());
+                }
+                (None, Some(b)) => {
+                    diffs.insert(k, b.clone());
+                }
                 _ => {}
             }
         }
@@ -256,13 +288,18 @@ impl ChainComplex {
     /// Shift the chain complex by n: (C[n])ᵏ = Cᵏ⁺ⁿ.
     pub fn shift(&self, n: i32) -> Self {
         let dims = self.dimensions.iter().map(|(&k, &d)| (k + n, d)).collect();
-        let diffs = self.differentials.iter().map(|(&k, d)| (k + n, d.clone())).collect();
+        let diffs = self
+            .differentials
+            .iter()
+            .map(|(&k, d)| (k + n, d.clone()))
+            .collect();
         Self::new(dims, diffs)
     }
 
     /// The Euler characteristic: Σ (-1)ᵏ dim(Cᵏ).
     pub fn euler_characteristic(&self) -> i64 {
-        self.dimensions.iter()
+        self.dimensions
+            .iter()
             .map(|(&k, &d)| ((-1i64).pow(k as u32)) * d as i64)
             .sum()
     }
@@ -317,12 +354,16 @@ impl ChainMap {
 
     /// Zero chain map.
     pub fn zero() -> Self {
-        Self { maps: HashMap::new() }
+        Self {
+            maps: HashMap::new(),
+        }
     }
 
     /// Identity chain map.
     pub fn identity(complex: &ChainComplex) -> Self {
-        let maps = complex.dimensions.iter()
+        let maps = complex
+            .dimensions
+            .iter()
             .map(|(&k, &d)| (k, LinearMap::identity(d)))
             .collect();
         Self { maps }
@@ -361,10 +402,7 @@ mod tests {
 
     #[test]
     fn test_linear_map_apply() {
-        let m = LinearMap::from_rows(vec![
-            vec![1.0, 2.0],
-            vec![3.0, 4.0],
-        ]);
+        let m = LinearMap::from_rows(vec![vec![1.0, 2.0], vec![3.0, 4.0]]);
         let result = m.apply(&[1.0, 0.0]);
         assert!((result[0] - 1.0).abs() < 1e-10);
         assert!((result[1] - 3.0).abs() < 1e-10);
@@ -389,16 +427,10 @@ mod tests {
 
     #[test]
     fn test_linear_map_rank() {
-        let m = LinearMap::from_rows(vec![
-            vec![1.0, 0.0],
-            vec![0.0, 1.0],
-        ]);
+        let m = LinearMap::from_rows(vec![vec![1.0, 0.0], vec![0.0, 1.0]]);
         assert_eq!(m.rank(), 2);
 
-        let m2 = LinearMap::from_rows(vec![
-            vec![1.0, 2.0],
-            vec![2.0, 4.0],
-        ]);
+        let m2 = LinearMap::from_rows(vec![vec![1.0, 2.0], vec![2.0, 4.0]]);
         assert_eq!(m2.rank(), 1);
     }
 

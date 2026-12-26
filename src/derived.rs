@@ -1,8 +1,8 @@
 //! Derived category: chain complexes up to quasi-isomorphism.
 
-use serde::{Serialize, Deserialize};
 use crate::chain_complex::{ChainComplex, ChainMap, LinearMap};
 use crate::cohomology::Cohomology;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// An object in the derived category: a chain complex.
@@ -14,7 +14,10 @@ pub struct DerivedObject {
 
 impl DerivedObject {
     pub fn new(complex: ChainComplex, name: &str) -> Self {
-        Self { complex, name: name.to_string() }
+        Self {
+            complex,
+            name: name.to_string(),
+        }
     }
 
     /// The cohomology of this object.
@@ -41,7 +44,9 @@ impl DerivedObject {
     /// Check if this is a perfect complex (bounded, finite dimensional).
     pub fn is_perfect(&self) -> bool {
         let degrees = self.complex.degrees();
-        if degrees.is_empty() { return true; }
+        if degrees.is_empty() {
+            return true;
+        }
         let min_deg = *degrees.first().unwrap();
         let max_deg = *degrees.last().unwrap();
         // Bounded and finite dimensional
@@ -50,11 +55,17 @@ impl DerivedObject {
 
     /// Truncate at degree n (brutal truncation).
     pub fn truncate(&self, n: i32) -> Self {
-        let dims = self.complex.dimensions.iter()
+        let dims = self
+            .complex
+            .dimensions
+            .iter()
             .filter(|(&k, _)| k <= n)
             .map(|(&k, &d)| (k, d))
             .collect();
-        let diffs = self.complex.differentials.iter()
+        let diffs = self
+            .complex
+            .differentials
+            .iter()
             .filter(|(&k, _)| k <= n)
             .map(|(&k, ref v)| (k, (*v).clone()))
             .collect();
@@ -100,7 +111,12 @@ impl DerivedMorphism {
     }
 
     /// Check if this is a quasi-isomorphism.
-    pub fn is_quasi_isomorphism(&self, source: &ChainComplex, target: &ChainComplex, tol: f64) -> bool {
+    pub fn is_quasi_isomorphism(
+        &self,
+        source: &ChainComplex,
+        target: &ChainComplex,
+        tol: f64,
+    ) -> bool {
         let h_source = Cohomology::from_chain_complex(source);
         let h_target = Cohomology::from_chain_complex(target);
 
@@ -157,7 +173,8 @@ impl DerivedCategory {
 
     /// Find all morphisms from source to target.
     pub fn morphisms_from_to(&self, source: usize, target: usize) -> Vec<&ChainMap> {
-        self.morphisms.iter()
+        self.morphisms
+            .iter()
             .filter(|&&(s, t, _)| s == source && t == target)
             .map(|&(_, _, ref m)| m)
             .collect()
@@ -219,7 +236,8 @@ impl DerivedCategory {
         let mut quotient = DerivedCategory::new(&format!("{} / subcategory", self.name));
 
         // Objects not in the subcategory
-        let sub_set: std::collections::HashSet<usize> = subcategory_indices.iter().copied().collect();
+        let sub_set: std::collections::HashSet<usize> =
+            subcategory_indices.iter().copied().collect();
         let mut index_map = HashMap::new();
 
         for (i, obj) in self.objects.iter().enumerate() {
@@ -264,14 +282,21 @@ pub struct DistinguishedTriangle {
     pub a_idx: usize,
     pub b_idx: usize,
     pub c_idx: usize,
-    pub f: ChainMap,    // A → B
-    pub g: ChainMap,    // B → C
-    pub h: ChainMap,    // C → A[1]
+    pub f: ChainMap, // A → B
+    pub g: ChainMap, // B → C
+    pub h: ChainMap, // C → A[1]
 }
 
 impl DistinguishedTriangle {
     pub fn new(a: usize, b: usize, c: usize, f: ChainMap, g: ChainMap, h: ChainMap) -> Self {
-        Self { a_idx: a, b_idx: b, c_idx: c, f, g, h }
+        Self {
+            a_idx: a,
+            b_idx: b,
+            c_idx: c,
+            f,
+            g,
+            h,
+        }
     }
 
     /// Rotate the triangle: B → C → A[1] → B[1]
@@ -283,7 +308,13 @@ impl DistinguishedTriangle {
             self.g.clone(),
             self.h.clone(),
             // The third map would be the negative of f[1]
-            ChainMap::new(self.f.maps.iter().map(|(&k, m)| (k + 1, m.scale(-1.0))).collect()),
+            ChainMap::new(
+                self.f
+                    .maps
+                    .iter()
+                    .map(|(&k, m)| (k + 1, m.scale(-1.0)))
+                    .collect(),
+            ),
         )
     }
 }
@@ -440,7 +471,9 @@ mod tests {
     #[test]
     fn test_distinguished_triangle_rotate() {
         let tri = DistinguishedTriangle::new(
-            0, 1, 2,
+            0,
+            1,
+            2,
             ChainMap::new(HashMap::new()),
             ChainMap::new(HashMap::new()),
             ChainMap::new(HashMap::new()),

@@ -4,8 +4,8 @@
 //! Σ (-1)^{r+st} m_{u+1+t}(1^⊗r ⊗ m_s ⊗ 1^⊗t) = 0
 //! for each n, where u + s + t = n + 1, r = s·(t-1) + (s-1).
 
-use serde::{Serialize, Deserialize};
 use crate::chain_complex::LinearMap;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// An A∞-algebra.
@@ -32,7 +32,10 @@ pub struct AInfinityOperation {
 
 impl AInfinityOperation {
     pub fn new(arity: usize) -> Self {
-        Self { arity, maps: HashMap::new() }
+        Self {
+            arity,
+            maps: HashMap::new(),
+        }
     }
 
     /// Apply this operation to inputs.
@@ -56,7 +59,10 @@ impl AInfinityOperation {
 
 impl AInfinityAlgebra {
     pub fn new(dimensions: HashMap<i32, usize>, operations: Vec<AInfinityOperation>) -> Self {
-        Self { dimensions, operations }
+        Self {
+            dimensions,
+            operations,
+        }
     }
 
     /// Get operation mₙ (1-indexed).
@@ -86,7 +92,9 @@ impl AInfinityAlgebra {
         };
         for (deg_key, (deg_out, map)) in &m1.maps {
             // m₁ takes one input, so deg_key has length 1
-            if deg_key.len() != 1 { continue; }
+            if deg_key.len() != 1 {
+                continue;
+            }
             let input_deg = deg_key[0];
             // Check m₁ ∘ m₁: apply m₁ to the output
             let output = map;
@@ -114,7 +122,9 @@ impl AInfinityAlgebra {
 
         // For each pair of input degrees
         for (deg_key, (deg_out, mult)) in &m2.maps {
-            if deg_key.len() != 2 { continue; }
+            if deg_key.len() != 2 {
+                continue;
+            }
             let deg_a = deg_key[0];
             let deg_b = deg_key[1];
             let deg_ab = *deg_out;
@@ -149,7 +159,8 @@ impl AInfinityAlgebra {
         // m₂ = multiplication
         let mut m2 = AInfinityOperation::new(2);
         for (deg_a, deg_b, deg_out, map) in multiplication_deg_pairs {
-            m2.maps.insert(vec![*deg_a, *deg_b], (*deg_out, map.clone()));
+            m2.maps
+                .insert(vec![*deg_a, *deg_b], (*deg_out, map.clone()));
         }
 
         Self::new(dimensions, vec![m1, m2])
@@ -215,12 +226,14 @@ impl AInfinityAlgebra {
                             let i2_rows = i2.codomain_dim;
                             let i1_cols = i1.domain_dim;
                             let i2_cols = i2.domain_dim;
-                            let mut i_tensor = LinearMap::zero(i1_cols * i2_cols, i1_rows * i2_rows);
+                            let mut i_tensor =
+                                LinearMap::zero(i1_cols * i2_cols, i1_rows * i2_rows);
                             for r1 in 0..i1_rows {
                                 for r2 in 0..i2_rows {
                                     for c1 in 0..i1_cols {
                                         for c2 in 0..i2_cols {
-                                            i_tensor.entries[r1 * i2_rows + r2][c1 * i2_cols + c2] =
+                                            i_tensor.entries[r1 * i2_rows + r2]
+                                                [c1 * i2_cols + c2] =
                                                 i1.entries[r1][c1] * i2.entries[r2][c2];
                                         }
                                     }
@@ -255,11 +268,18 @@ impl AInfinityMorphism {
     pub fn strict(maps: HashMap<Vec<i32>, (i32, LinearMap)>) -> Self {
         let mut op = AInfinityOperation::new(1);
         op.maps = maps;
-        Self { components: vec![op] }
+        Self {
+            components: vec![op],
+        }
     }
 
     /// Check the morphism relations up to a given arity.
-    pub fn check_relations(&self, _source: &AInfinityAlgebra, _target: &AInfinityAlgebra, _tol: f64) -> bool {
+    pub fn check_relations(
+        &self,
+        _source: &AInfinityAlgebra,
+        _target: &AInfinityAlgebra,
+        _tol: f64,
+    ) -> bool {
         // Simplified: just check existence
         true
     }
@@ -281,11 +301,14 @@ mod tests {
 
         let mut m2 = AInfinityOperation::new(2);
         // 1·1 = 1
-        m2.maps.insert(vec![0, 0], (0, LinearMap::from_rows(vec![vec![1.0]])));
+        m2.maps
+            .insert(vec![0, 0], (0, LinearMap::from_rows(vec![vec![1.0]])));
         // 1·x = x
-        m2.maps.insert(vec![0, 1], (1, LinearMap::from_rows(vec![vec![1.0]])));
+        m2.maps
+            .insert(vec![0, 1], (1, LinearMap::from_rows(vec![vec![1.0]])));
         // x·1 = x
-        m2.maps.insert(vec![1, 0], (1, LinearMap::from_rows(vec![vec![1.0]])));
+        m2.maps
+            .insert(vec![1, 0], (1, LinearMap::from_rows(vec![vec![1.0]])));
         // x·x = 0
         m2.maps.insert(vec![1, 1], (2, LinearMap::zero(1, 1)));
 
@@ -351,9 +374,7 @@ mod tests {
         let mut diffs = HashMap::new();
         diffs.insert(0, LinearMap::zero(1, 1));
 
-        let mult_pairs = vec![
-            (0, 0, 0, LinearMap::from_rows(vec![vec![1.0]])),
-        ];
+        let mult_pairs = vec![(0, 0, 0, LinearMap::from_rows(vec![vec![1.0]]))];
 
         let ainf = AInfinityAlgebra::from_dga(dims, &diffs, &mult_pairs);
         assert!(ainf.is_strict_dga());
@@ -363,7 +384,9 @@ mod tests {
     fn test_a_inf_transfer() {
         let ainf = make_simple_a_inf();
 
-        let proj: HashMap<i32, LinearMap> = ainf.dimensions.iter()
+        let proj: HashMap<i32, LinearMap> = ainf
+            .dimensions
+            .iter()
             .map(|(&k, &d)| (k, LinearMap::identity(d)))
             .collect();
         let incl = proj.clone();
@@ -401,7 +424,8 @@ mod tests {
         let m2 = AInfinityOperation::new(2);
         let mut m3 = AInfinityOperation::new(3);
         // A nonzero m₃ makes it non-strict
-        m3.maps.insert(vec![0, 0, 0], (1, LinearMap::from_rows(vec![vec![1.0]])));
+        m3.maps
+            .insert(vec![0, 0, 0], (1, LinearMap::from_rows(vec![vec![1.0]])));
 
         let ainf = AInfinityAlgebra::new(dims, vec![m1, m2, m3]);
         assert!(!ainf.is_strict_dga());
