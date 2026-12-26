@@ -1,8 +1,9 @@
 [package]
 name = "lau-dg-algebra"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "Differential graded algebras for agents — the algebraic structure underlying cohomology"
+description = "Small finite-dimensional graded algebras as matrices: cohomology by rank and axiom checks; no minimal models"
+exclude = ["AGENT.md", "CLAUDE.md", "memory/"]
 license = "MIT"
 repository = "https://github.com/SuperInstance/lau-dg-algebra"
 keywords = ["algebra", "dga", "cohomology", "homological-algebra", "dg-algebra"]

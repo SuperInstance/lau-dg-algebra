@@ -1,8 +1,8 @@
 //! Differential Graded Algebra (DGA): graded algebra + differential d with d²=0 and Leibniz rule.
 
-use serde::{Serialize, Deserialize};
-use crate::graded::{GradedVectorSpace, koszul_sign};
-use crate::chain_complex::{ChainComplex, LinearMap};
+use crate::chain_complex::{ChainComplex, ChainMap, LinearMap};
+use crate::graded::{koszul_sign, GradedVectorSpace};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// Multiplication table for a graded algebra.
@@ -12,6 +12,7 @@ use std::collections::HashMap;
 pub struct MultiplicationTable {
     /// Map from (degree_p, degree_q) to the multiplication matrix.
     /// Matrix is (dim V^{p+q} × (dim Vᵖ * dim Vᵠ)).
+    #[serde(with = "crate::pairs")]
     pub tables: HashMap<(i32, i32), LinearMap>,
 }
 
@@ -21,7 +22,9 @@ impl MultiplicationTable {
     }
 
     pub fn empty() -> Self {
-        Self { tables: HashMap::new() }
+        Self {
+            tables: HashMap::new(),
+        }
     }
 
     /// Multiply two homogeneous vectors.
@@ -35,7 +38,7 @@ impl MultiplicationTable {
                 tensor[i * b.len() + j] = a[i] * b[j];
             }
         }
-        Some(table.apply(&tensor))
+        table.apply(&tensor)
     }
 }
 
@@ -56,152 +59,121 @@ impl DGA {
         differential: HashMap<i32, LinearMap>,
         multiplication: MultiplicationTable,
     ) -> Self {
-        Self { graded_vs, differential, multiplication }
+        Self {
+            graded_vs,
+            differential,
+            multiplication,
+        }
     }
 
-    /// Check d² = 0.
+    /// Every differential and product table has the shape the graded space
+    /// asks for, with finite entries. A table that is absent means zero. A table
+    /// into a degree of dimension 0 may have any number of rows if all are zero.
+    pub fn well_formed(&self) -> bool {
+        let dim = |k: Option<i32>| k.map(|k| self.graded_vs.dim(k));
+        self.as_chain_complex().well_formed()
+            && self.multiplication.tables.iter().all(|(&(p, q), m)| {
+                m.well_formed()
+                    && self.graded_vs.dim(p).checked_mul(self.graded_vs.dim(q))
+                        == Some(m.domain_dim)
+                    && dim(p.checked_add(q)).is_some_and(|d| {
+                        m.codomain_dim == d || (d == 0 && m.is_zero(f64::MIN_POSITIVE))
+                    })
+            })
+    }
+
     pub fn check_d_squared_zero(&self, tol: f64) -> bool {
-        for (&k, d_k) in &self.differential {
-            if let Some(d_k1) = self.differential.get(&(k + 1)) {
-                let d2 = d_k1.compose(d_k);
-                if !d2.is_zero(tol) {
-                    return false;
-                }
-            }
-        }
-        true
+        self.as_chain_complex().check_d_squared_zero(tol)
     }
 
-    /// Apply the differential to a homogeneous vector of degree k.
+    /// `d v` for `v` of degree `k`. An absent differential is zero. `None` if
+    /// `v` or the differential has the wrong shape.
     pub fn d(&self, k: i32, v: &[f64]) -> Option<Vec<f64>> {
-        let d_k = self.differential.get(&k)?;
-        Some(d_k.apply(v))
+        if v.len() != self.graded_vs.dim(k) {
+            return None;
+        }
+        let dim = self.graded_vs.dim(k.checked_add(1)?);
+        match self.differential.get(&k) {
+            Some(d) => d.apply(v).filter(|r| r.len() == dim),
+            None => Some(vec![0.0; dim]),
+        }
     }
 
-    /// Check the (graded) Leibniz rule: d(a·b) = da·b + (-1)^|a| a·db
-    /// for a specific pair of degrees.
+    /// `a b`. An absent table is zero. `None` if the shapes do not fit.
+    pub fn product(&self, p: i32, a: &[f64], q: i32, b: &[f64]) -> Option<Vec<f64>> {
+        if a.len() != self.graded_vs.dim(p) || b.len() != self.graded_vs.dim(q) {
+            return None;
+        }
+        let dim = self.graded_vs.dim(p.checked_add(q)?);
+        if let Some(table) = self.multiplication.tables.get(&(p, q)) {
+            let into_nothing = dim == 0 && table.is_zero(f64::MIN_POSITIVE);
+            self.multiplication
+                .multiply(p, a, q, b)
+                .filter(|r| r.len() == dim || into_nothing)
+                .map(|mut r| {
+                    r.truncate(dim);
+                    r
+                })
+        } else {
+            Some(vec![0.0; dim])
+        }
+    }
+
+    /// Whether `test` holds, within `tol`, for every choice of one basis
+    /// vector in each degree. A side that cannot be computed fails.
+    fn on_basis(
+        &self,
+        degrees: &[i32],
+        tol: f64,
+        test: impl Fn(&[Vec<f64>]) -> Option<(Vec<f64>, Vec<f64>)>,
+    ) -> bool {
+        let dims: Vec<usize> = degrees.iter().map(|&k| self.graded_vs.dim(k)).collect();
+        let count = dims.iter().try_fold(1usize, |n, &d| n.checked_mul(d));
+        let Some(count) = count.filter(|&n| n <= 1_000_000) else {
+            return false;
+        };
+        self.well_formed()
+            && (0..count).all(|mut code| {
+                let vectors: Vec<Vec<f64>> = dims
+                    .iter()
+                    .map(|&d| {
+                        let mut v = vec![0.0; d];
+                        v[code % d] = 1.0;
+                        code /= d;
+                        v
+                    })
+                    .collect();
+                test(&vectors).is_some_and(|(l, r)| {
+                    l.len() == r.len() && l.iter().zip(&r).all(|(l, r)| (l - r).abs() <= tol)
+                })
+            })
+    }
+
+    /// `d(ab) = (da) b + (-1)^|a| a (db)` in the given degrees.
     pub fn check_leibniz(&self, deg_a: i32, deg_b: i32, tol: f64) -> bool {
-        let dim_a = self.graded_vs.dim(deg_a);
-        let dim_b = self.graded_vs.dim(deg_b);
-        let deg_ab = deg_a + deg_b;
-
-        // For each basis pair, check Leibniz
-        for i in 0..dim_a {
-            for j in 0..dim_b {
-                let a = {
-                    let mut v = vec![0.0; dim_a];
-                    v[i] = 1.0;
-                    v
-                };
-                let b = {
-                    let mut v = vec![0.0; dim_b];
-                    v[j] = 1.0;
-                    v
-                };
-
-                // a · b
-                let ab = match self.multiplication.multiply(deg_a, &a, deg_b, &b) {
-                    Some(x) => x,
-                    None => continue,
-                };
-
-                // d(a · b)
-                let d_ab = match self.d(deg_ab, &ab) {
-                    Some(x) => x,
-                    None => continue,
-                };
-
-                // da · b
-                let da = match self.d(deg_a, &a) {
-                    Some(x) => x,
-                    None => continue,
-                };
-                let da_b = match self.multiplication.multiply(deg_a + 1, &da, deg_b, &b) {
-                    Some(x) => x,
-                    None => continue,
-                };
-
-                // a · db
-                let db = match self.d(deg_b, &b) {
-                    Some(x) => x,
-                    None => continue,
-                };
-                let a_db = match self.multiplication.multiply(deg_a, &a, deg_b + 1, &db) {
-                    Some(x) => x,
-                    None => continue,
-                };
-
-                // (-1)^|a| a · db
-                let sign = koszul_sign(deg_a, 1);
-                let rhs_dim = da_b.len().max(a_db.len());
-                let mut rhs = vec![0.0; rhs_dim];
-                for k in 0..da_b.len() {
-                    rhs[k] += da_b[k];
-                }
-                for k in 0..a_db.len() {
-                    rhs[k] += sign * a_db[k];
-                }
-
-                if d_ab.len() != rhs.len() { return false; }
-                for k in 0..d_ab.len() {
-                    if (d_ab[k] - rhs[k]).abs() > tol {
-                        return false;
-                    }
-                }
-            }
-        }
-        true
+        self.on_basis(&[deg_a, deg_b], tol, |v| {
+            let (a, b) = (&v[0], &v[1]);
+            let ab = self.product(deg_a, a, deg_b, b)?;
+            let left = self.d(deg_a.checked_add(deg_b)?, &ab)?;
+            let da_b = self.product(deg_a.checked_add(1)?, &self.d(deg_a, a)?, deg_b, b)?;
+            let a_db = self.product(deg_a, a, deg_b.checked_add(1)?, &self.d(deg_b, b)?)?;
+            let sign = koszul_sign(deg_a, 1);
+            Some((
+                left,
+                da_b.iter().zip(&a_db).map(|(x, y)| x + sign * y).collect(),
+            ))
+        })
     }
 
-    /// Check associativity: (a·b)·c = a·(b·c) for all degree triples.
     pub fn check_associativity(&self, deg_a: i32, deg_b: i32, deg_c: i32, tol: f64) -> bool {
-        let dim_a = self.graded_vs.dim(deg_a);
-        let dim_b = self.graded_vs.dim(deg_b);
-        let dim_c = self.graded_vs.dim(deg_c);
-
-        for i in 0..dim_a {
-            for j in 0..dim_b {
-                for k in 0..dim_c {
-                    let a = {
-                        let mut v = vec![0.0; dim_a]; v[i] = 1.0; v
-                    };
-                    let b = {
-                        let mut v = vec![0.0; dim_b]; v[j] = 1.0; v
-                    };
-                    let c = {
-                        let mut v = vec![0.0; dim_c]; v[k] = 1.0; v
-                    };
-
-                    // (a·b)·c
-                    let ab = match self.multiplication.multiply(deg_a, &a, deg_b, &b) {
-                        Some(x) => x,
-                        None => continue,
-                    };
-                    let ab_c = match self.multiplication.multiply(deg_a + deg_b, &ab, deg_c, &c) {
-                        Some(x) => x,
-                        None => continue,
-                    };
-
-                    // a·(b·c)
-                    let bc = match self.multiplication.multiply(deg_b, &b, deg_c, &c) {
-                        Some(x) => x,
-                        None => continue,
-                    };
-                    let a_bc = match self.multiplication.multiply(deg_a, &a, deg_b + deg_c, &bc) {
-                        Some(x) => x,
-                        None => continue,
-                    };
-
-                    if ab_c.len() != a_bc.len() { return false; }
-                    for m in 0..ab_c.len() {
-                        if (ab_c[m] - a_bc[m]).abs() > tol {
-                            return false;
-                        }
-                    }
-                }
-            }
-        }
-        true
+        self.on_basis(&[deg_a, deg_b, deg_c], tol, |v| {
+            let ab = self.product(deg_a, &v[0], deg_b, &v[1])?;
+            let bc = self.product(deg_b, &v[1], deg_c, &v[2])?;
+            Some((
+                self.product(deg_a.checked_add(deg_b)?, &ab, deg_c, &v[2])?,
+                self.product(deg_a, &v[0], deg_b.checked_add(deg_c)?, &bc)?,
+            ))
+        })
     }
 
     /// Extract the underlying chain complex.
@@ -209,68 +181,31 @@ impl DGA {
         ChainComplex::new(self.graded_vs.dimensions.clone(), self.differential.clone())
     }
 
-    /// Check graded commutativity: a·b = (-1)^{|a||b|} b·a
     pub fn check_graded_commutativity(&self, deg_a: i32, deg_b: i32, tol: f64) -> bool {
-        let dim_a = self.graded_vs.dim(deg_a);
-        let dim_b = self.graded_vs.dim(deg_b);
         let sign = koszul_sign(deg_a, deg_b);
-
-        for i in 0..dim_a {
-            for j in 0..dim_b {
-                let a = { let mut v = vec![0.0; dim_a]; v[i] = 1.0; v };
-                let b = { let mut v = vec![0.0; dim_b]; v[j] = 1.0; v };
-
-                let ab = match self.multiplication.multiply(deg_a, &a, deg_b, &b) {
-                    Some(x) => x, None => continue,
-                };
-                let ba = match self.multiplication.multiply(deg_b, &b, deg_a, &a) {
-                    Some(x) => x, None => continue,
-                };
-
-                if ab.len() != ba.len() { return false; }
-                for k in 0..ab.len() {
-                    if (ab[k] - sign * ba[k]).abs() > tol {
-                        return false;
-                    }
-                }
-            }
-        }
-        true
+        self.on_basis(&[deg_a, deg_b], tol, |v| {
+            let ab = self.product(deg_a, &v[0], deg_b, &v[1])?;
+            let ba = self.product(deg_b, &v[1], deg_a, &v[0])?;
+            Some((ab, ba.iter().map(|x| sign * x).collect()))
+        })
     }
 
-    /// The unit element (if it exists in degree 0).
+    /// Whether one of the basis vectors of degree 0 is a two sided unit. A
+    /// unit that is a sum of basis vectors is not found.
     pub fn check_unit(&self, tol: f64) -> bool {
         let dim0 = self.graded_vs.dim(0);
-        if dim0 == 0 { return false; }
-
-        // Try to find a unit in degree 0
-        'outer: for i in 0..dim0 {
-            let e = { let mut v = vec![0.0; dim0]; v[i] = 1.0; v };
-
-            for &deg in self.graded_vs.degrees().iter() {
-                let dim_k = self.graded_vs.dim(deg);
-                for j in 0..dim_k {
-                    let x = { let mut v = vec![0.0; dim_k]; v[j] = 1.0; v };
-
-                    // e · x should equal x
-                    if let Some(ex) = self.multiplication.multiply(0, &e, deg, &x) {
-                        if ex.len() != x.len() { continue 'outer; }
-                        for k in 0..x.len() {
-                            if (ex[k] - x[k]).abs() > tol { continue 'outer; }
-                        }
-                    }
-                    // x · e should equal x
-                    if let Some(xe) = self.multiplication.multiply(deg, &x, 0, &e) {
-                        if xe.len() != x.len() { continue 'outer; }
-                        for k in 0..x.len() {
-                            if (xe[k] - x[k]).abs() > tol { continue 'outer; }
-                        }
-                    }
-                }
-            }
-            return true;
-        }
-        false
+        self.well_formed()
+            && (0..dim0).any(|i| {
+                let mut e = vec![0.0; dim0];
+                e[i] = 1.0;
+                self.graded_vs.degrees().iter().all(|&k| {
+                    self.on_basis(&[k], tol, |v| {
+                        Some((self.product(0, &e, k, &v[0])?, v[0].clone()))
+                    }) && self.on_basis(&[k], tol, |v| {
+                        Some((self.product(k, &v[0], 0, &e)?, v[0].clone()))
+                    })
+                })
+            })
     }
 }
 
@@ -286,74 +221,36 @@ impl DGAMorphism {
         Self { maps }
     }
 
-    /// Check that the morphism commutes with differentials.
+    /// `d f = f d` in every degree; absent components are zero.
     pub fn check_chain_map(&self, source: &DGA, target: &DGA, tol: f64) -> bool {
-        for (&k, f_k) in &self.maps {
-            let d_s = source.differential.get(&k);
-            let d_t = target.differential.get(&k);
-            let f_k1 = self.maps.get(&(k + 1));
-
-            if let (Some(d_s), Some(f_k1)) = (d_s, f_k1) {
-                // f_{k+1} ∘ d_k^s vs d_k^t ∘ f_k
-                let lhs = f_k1.compose(d_s);
-                if let Some(d_t) = d_t {
-                    let rhs = d_t.compose(f_k);
-                    let diff = lhs.add(&rhs.scale(-1.0));
-                    if let Some(ref d) = diff {
-                        if !d.is_zero(tol) { return false; }
-                    }
-                }
-            }
-        }
-        true
+        ChainMap::new(self.maps.clone()).check_chain_map(
+            &source.as_chain_complex(),
+            &target.as_chain_complex(),
+            tol,
+        )
     }
 
-    /// Check that the morphism respects multiplication.
-    pub fn check_algebra_map(&self, source: &DGA, target: &DGA, deg_a: i32, deg_b: i32, tol: f64) -> bool {
-        let dim_a = source.graded_vs.dim(deg_a);
-        let dim_b = source.graded_vs.dim(deg_b);
-        let f_a = match self.maps.get(&deg_a) {
-            Some(m) => m,
-            None => return true, // No map means zero
+    /// `f(ab) = f(a) f(b)` in the given degrees; absent components are zero.
+    pub fn check_algebra_map(
+        &self,
+        source: &DGA,
+        target: &DGA,
+        deg_a: i32,
+        deg_b: i32,
+        tol: f64,
+    ) -> bool {
+        let f = |k: i32, v: &[f64]| match self.maps.get(&k) {
+            Some(m) => m.apply(v).filter(|r| r.len() == target.graded_vs.dim(k)),
+            None => Some(vec![0.0; target.graded_vs.dim(k)]),
         };
-        let f_b = match self.maps.get(&deg_b) {
-            Some(m) => m,
-            None => return true,
-        };
-        let f_ab = match self.maps.get(&(deg_a + deg_b)) {
-            Some(m) => m,
-            None => return true,
-        };
-
-        for i in 0..dim_a {
-            for j in 0..dim_b {
-                let a = { let mut v = vec![0.0; dim_a]; v[i] = 1.0; v };
-                let b = { let mut v = vec![0.0; dim_b]; v[j] = 1.0; v };
-
-                // f(a) · f(b) in target
-                let fa = f_a.apply(&a);
-                let fb = f_b.apply(&b);
-                let fa_fb = match target.multiplication.multiply(deg_a, &fa, deg_b, &fb) {
-                    Some(x) => x,
-                    None => continue,
-                };
-
-                // f(a · b) in target
-                let ab = match source.multiplication.multiply(deg_a, &a, deg_b, &b) {
-                    Some(x) => x,
-                    None => continue,
-                };
-                let f_ab_val = f_ab.apply(&ab);
-
-                if fa_fb.len() != f_ab_val.len() { return false; }
-                for k in 0..fa_fb.len() {
-                    if (fa_fb[k] - f_ab_val[k]).abs() > tol {
-                        return false;
-                    }
-                }
-            }
-        }
-        true
+        target.well_formed()
+            && source.on_basis(&[deg_a, deg_b], tol, |v| {
+                let ab = source.product(deg_a, &v[0], deg_b, &v[1])?;
+                Some((
+                    f(deg_a.checked_add(deg_b)?, &ab)?,
+                    target.product(deg_a, &f(deg_a, &v[0])?, deg_b, &f(deg_b, &v[1])?)?,
+                ))
+            })
     }
 }
 

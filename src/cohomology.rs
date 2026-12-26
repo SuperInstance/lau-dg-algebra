@@ -1,8 +1,8 @@
 //! Cohomology: H(d) = ker(d)/im(d) as a graded algebra.
 
-use serde::{Serialize, Deserialize};
-use crate::chain_complex::{ChainComplex, LinearMap};
+use crate::chain_complex::{rank_of, ChainComplex, LinearMap};
 use crate::dga::DGA;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// Computed cohomology of a DGA or chain complex.
@@ -18,54 +18,45 @@ pub struct Cohomology {
 }
 
 impl Cohomology {
-    /// Compute cohomology from a chain complex.
-    pub fn from_chain_complex(cc: &ChainComplex) -> Self {
-        let mut betti = HashMap::new();
+    /// `None` if this is not a chain complex; see
+    /// [`ChainComplex::betti_numbers`].
+    pub fn from_chain_complex(cc: &ChainComplex) -> Option<Self> {
+        let betti = cc.betti_numbers()?;
         let mut representatives = HashMap::new();
-
         for &k in &cc.degrees() {
-            let dk_dim = cc.dim(k);
-            let ker_d = if let Some(ref d_k) = cc.differentials.get(&k) {
-                d_k.kernel_dim()
-            } else {
-                dk_dim
+            let dim = cc.dim(k);
+            let kernel = match cc.differentials.get(&k) {
+                Some(d) => find_kernel_basis(d, dim),
+                None => LinearMap::identity(dim).entries,
             };
-            let im_d_prev = if let Some(ref d_prev) = cc.differentials.get(&(k - 1)) {
-                d_prev.image_dim()
-            } else {
-                0
-            };
-
-            let b = if ker_d >= im_d_prev { ker_d - im_d_prev } else { 0 };
-            betti.insert(k, b);
-
-            // Find representatives (kernel vectors)
-            if let Some(ref d_k) = cc.differentials.get(&k) {
-                let kernel_vecs = find_kernel_basis(d_k, dk_dim);
-                representatives.insert(k, kernel_vecs);
-            } else {
-                // No differential means everything is closed
-                let mut reps = Vec::new();
-                for i in 0..dk_dim {
-                    let mut v = vec![0.0; dk_dim];
-                    v[i] = 1.0;
-                    reps.push(v);
+            // Keep cocycles that are independent modulo coboundaries.
+            let mut span = k
+                .checked_sub(1)
+                .and_then(|p| cc.differentials.get(&p))
+                .map_or_else(Vec::new, |d| d.transpose().entries);
+            let mut rank = rank_of(span.clone());
+            let mut classes = Vec::new();
+            for z in kernel {
+                span.push(z.clone());
+                if rank_of(span.clone()) > rank {
+                    rank += 1;
+                    classes.push(z);
+                } else {
+                    span.pop();
                 }
-                representatives.insert(k, reps);
             }
+            representatives.insert(k, classes);
         }
 
-        Cohomology {
+        Some(Cohomology {
             betti,
             representatives,
             graded_dims: cc.dimensions.clone(),
-        }
+        })
     }
 
-    /// Compute cohomology from a DGA.
-    pub fn from_dga(dga: &DGA) -> Self {
-        let cc = dga.as_chain_complex();
-        Self::from_chain_complex(&cc)
+    pub fn from_dga(dga: &DGA) -> Option<Self> {
+        Self::from_chain_complex(&dga.as_chain_complex())
     }
 
     /// Betti number at degree k.
@@ -80,7 +71,8 @@ impl Cohomology {
 
     /// Euler characteristic from cohomology: Σ (-1)ᵏ βₖ.
     pub fn euler_characteristic(&self) -> i64 {
-        self.betti.iter()
+        self.betti
+            .iter()
             .map(|(&k, &b)| ((-1i64).pow(k as u32)) * b as i64)
             .sum()
     }
@@ -99,7 +91,11 @@ impl Cohomology {
     /// For a manifold of dimension n: βₖ = β_{n-k} for all k, and βₙ = 1.
     pub fn check_poincare_duality(&self, dim: i32) -> bool {
         for (&k, &b) in &self.betti {
-            let b_complement = self.betti.get(&(dim - k)).copied().unwrap_or(0);
+            let b_complement = self
+                .betti
+                .get(&(dim.saturating_sub(k)))
+                .copied()
+                .unwrap_or(0);
             if b != b_complement {
                 return false;
             }
@@ -109,7 +105,9 @@ impl Cohomology {
 
     /// Degrees where cohomology is nonzero.
     pub fn nonzero_degrees(&self) -> Vec<i32> {
-        let mut ds: Vec<i32> = self.betti.iter()
+        let mut ds: Vec<i32> = self
+            .betti
+            .iter()
             .filter(|(_, &b)| b > 0)
             .map(|(&k, _)| k)
             .collect();
@@ -132,82 +130,43 @@ impl Cohomology {
 }
 
 /// Find a basis for the kernel of a linear map using row reduction.
-fn find_kernel_basis(map: &LinearMap, domain_dim: usize) -> Vec<Vec<f64>> {
-    if map.is_zero(1e-10) {
-        // Everything is in the kernel
-        let mut basis = Vec::new();
-        for i in 0..domain_dim {
-            let mut v = vec![0.0; domain_dim];
-            v[i] = 1.0;
-            basis.push(v);
-        }
-        return basis;
-    }
-
-    let ker_dim = map.kernel_dim();
-    if ker_dim == 0 {
-        return Vec::new();
-    }
-
-    // Use augmented matrix [M | I] and row reduce to find kernel
-    let rows = map.codomain_dim;
-    let cols = map.domain_dim;
-
-    // Build augmented matrix
-    let mut aug = vec![vec![0.0; cols + rows]; rows];
-    for i in 0..rows {
-        for j in 0..cols {
-            aug[i][j] = map.entries[i][j];
-        }
-        aug[i][cols + i] = 1.0;
-    }
-
-    // Forward elimination
-    let mut pivot_cols = Vec::new();
-    let mut pivot_row = 0;
+pub(crate) fn find_kernel_basis(map: &LinearMap, cols: usize) -> Vec<Vec<f64>> {
+    let mut mat = map.entries.clone();
+    let tol = mat.iter().flatten().fold(0.0f64, |m, x| m.max(x.abs())) * 1e-10;
+    let mut pivots = Vec::new();
     for col in 0..cols {
-        let mut found = None;
-        for row in pivot_row..rows {
-            if aug[row][col].abs() > 1e-10 {
-                found = Some(row);
-                break;
+        let row = pivots.len();
+        let best =
+            (row..mat.len()).max_by(|&a, &b| mat[a][col].abs().total_cmp(&mat[b][col].abs()));
+        let Some(best) = best.filter(|&r| mat[r][col].abs() > tol) else {
+            continue;
+        };
+        mat.swap(row, best);
+        let scale = mat[row][col];
+        mat[row].iter_mut().for_each(|x| *x /= scale);
+        let pivot = mat[row].clone();
+        for (r, other) in mat.iter_mut().enumerate() {
+            if r != row {
+                let factor = other[col];
+                other
+                    .iter_mut()
+                    .zip(&pivot)
+                    .for_each(|(x, p)| *x -= factor * p);
             }
         }
-        if let Some(pr) = found {
-            aug.swap(pivot_row, pr);
-            let scale = aug[pivot_row][col];
-            for j in 0..(cols + rows) {
-                aug[pivot_row][j] /= scale;
-            }
-            for row in 0..rows {
-                if row != pivot_row {
-                    let factor = aug[row][col];
-                    for j in 0..(cols + rows) {
-                        aug[row][j] -= factor * aug[pivot_row][j];
-                    }
-                }
-            }
-            pivot_cols.push(col);
-            pivot_row += 1;
-        }
+        pivots.push(col);
     }
-
-    // Free variables are columns not in pivot_cols
-    let mut free_cols: Vec<usize> = (0..cols).filter(|c| !pivot_cols.contains(c)).collect();
-    free_cols.truncate(ker_dim);
-
-    let mut basis = Vec::new();
-    for &fc in &free_cols {
-        let mut v = vec![0.0; cols];
-        v[fc] = 1.0;
-        for (pi, &pc) in pivot_cols.iter().enumerate() {
-            if pi < rows {
-                v[pc] = -aug[pi][fc];
+    (0..cols)
+        .filter(|c| !pivots.contains(c))
+        .map(|free| {
+            let mut v = vec![0.0; cols];
+            v[free] = 1.0;
+            for (row, &p) in pivots.iter().enumerate() {
+                v[p] = -mat[row][free];
             }
-        }
-        basis.push(v);
-    }
-    basis
+            v
+        })
+        .collect()
 }
 
 /// Compute the long exact sequence in cohomology for a short exact sequence.
@@ -215,9 +174,9 @@ fn find_kernel_basis(map: &LinearMap, domain_dim: usize) -> Vec<Vec<f64>> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LongExactSequence {
     /// Maps: Hᵏ(A) → Hᵏ(B), Hᵏ(B) → Hᵏ(C), Hᵏ(C) → Hᵏ⁺¹(A)
-    pub i_star: HashMap<i32, LinearMap>,  // inclusion induced
-    pub p_star: HashMap<i32, LinearMap>,  // projection induced
-    pub delta: HashMap<i32, LinearMap>,   // connecting homomorphism
+    pub i_star: HashMap<i32, LinearMap>, // inclusion induced
+    pub p_star: HashMap<i32, LinearMap>, // projection induced
+    pub delta: HashMap<i32, LinearMap>,  // connecting homomorphism
 }
 
 #[cfg(test)]
@@ -230,7 +189,7 @@ mod tests {
         let mut dims = HashMap::new();
         dims.insert(0, 1);
         let cc = ChainComplex::new(dims, HashMap::new());
-        let h = Cohomology::from_chain_complex(&cc);
+        let h = Cohomology::from_chain_complex(&cc).unwrap();
         assert_eq!(h.betti_number(0), 1);
         assert_eq!(h.total_betti(), 1);
     }
@@ -245,7 +204,7 @@ mod tests {
         let mut diffs = HashMap::new();
         diffs.insert(0, LinearMap::from_rows(vec![vec![1.0]]));
         let cc = ChainComplex::new(dims, diffs);
-        let h = Cohomology::from_chain_complex(&cc);
+        let h = Cohomology::from_chain_complex(&cc).unwrap();
         assert_eq!(h.betti_number(0), 0);
         assert_eq!(h.betti_number(1), 0);
     }
@@ -260,7 +219,7 @@ mod tests {
         dims.insert(0, 1);
         dims.insert(1, 1);
         let cc = ChainComplex::new(dims, HashMap::new());
-        let h = Cohomology::from_chain_complex(&cc);
+        let h = Cohomology::from_chain_complex(&cc).unwrap();
         assert_eq!(h.betti_number(0), 1);
         assert_eq!(h.betti_number(1), 1);
     }
@@ -271,7 +230,7 @@ mod tests {
         dims.insert(0, 1);
         dims.insert(1, 1);
         let cc = ChainComplex::new(dims, HashMap::new());
-        let h = Cohomology::from_chain_complex(&cc);
+        let h = Cohomology::from_chain_complex(&cc).unwrap();
         assert_eq!(h.euler_characteristic(), 0); // 1 - 1 = 0
     }
 
@@ -283,7 +242,7 @@ mod tests {
         dims.insert(1, 0);
         dims.insert(2, 1);
         let cc = ChainComplex::new(dims, HashMap::new());
-        let h = Cohomology::from_chain_complex(&cc);
+        let h = Cohomology::from_chain_complex(&cc).unwrap();
         assert!(h.check_poincare_duality(2));
     }
 
@@ -295,7 +254,7 @@ mod tests {
         let mut diffs = HashMap::new();
         diffs.insert(0, LinearMap::from_rows(vec![vec![1.0]]));
         let cc = ChainComplex::new(dims, diffs);
-        let h = Cohomology::from_chain_complex(&cc);
+        let h = Cohomology::from_chain_complex(&cc).unwrap();
         assert!(h.is_trivial());
     }
 
@@ -306,7 +265,7 @@ mod tests {
         dims.insert(1, 0);
         dims.insert(2, 1);
         let cc = ChainComplex::new(dims, HashMap::new());
-        let h = Cohomology::from_chain_complex(&cc);
+        let h = Cohomology::from_chain_complex(&cc).unwrap();
         assert_eq!(h.nonzero_degrees(), vec![0, 2]);
     }
 
@@ -327,7 +286,7 @@ mod tests {
         tables.insert((1, 1), LinearMap::from_rows(vec![vec![0.0]]));
 
         let dga = DGA::new(gvs, HashMap::new(), MultiplicationTable::new(tables));
-        let h = Cohomology::from_dga(&dga);
+        let h = Cohomology::from_dga(&dga).unwrap();
         assert_eq!(h.betti_number(0), 1);
         assert_eq!(h.betti_number(1), 1);
     }
@@ -339,7 +298,7 @@ mod tests {
         dims.insert(1, 3);
         dims.insert(2, 1);
         let cc = ChainComplex::new(dims, HashMap::new());
-        let h = Cohomology::from_chain_complex(&cc);
+        let h = Cohomology::from_chain_complex(&cc).unwrap();
         let pp = h.poincare_polynomial();
         assert_eq!(pp[&0], 2);
         assert_eq!(pp[&1], 3);

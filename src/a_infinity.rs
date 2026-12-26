@@ -4,8 +4,8 @@
 //! Σ (-1)^{r+st} m_{u+1+t}(1^⊗r ⊗ m_s ⊗ 1^⊗t) = 0
 //! for each n, where u + s + t = n + 1, r = s·(t-1) + (s-1).
 
-use serde::{Serialize, Deserialize};
 use crate::chain_complex::LinearMap;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// An A∞-algebra.
@@ -27,12 +27,16 @@ pub struct AInfinityOperation {
     pub arity: usize,
     /// Maps indexed by the input degree tuple.
     /// key = (input degrees as sorted vec) → (output degree, matrix)
+    #[serde(with = "crate::pairs")]
     pub maps: HashMap<Vec<i32>, (i32, LinearMap)>,
 }
 
 impl AInfinityOperation {
     pub fn new(arity: usize) -> Self {
-        Self { arity, maps: HashMap::new() }
+        Self {
+            arity,
+            maps: HashMap::new(),
+        }
     }
 
     /// Apply this operation to inputs.
@@ -40,8 +44,11 @@ impl AInfinityOperation {
         let key = input_degrees.to_vec();
         let (_, map) = self.maps.get(&key)?;
         // Tensor the inputs
-        let mut tensor = inputs[0].clone();
+        let mut tensor = inputs.first()?.clone();
         for input in &inputs[1..] {
+            if tensor.len().checked_mul(input.len())? != map.domain_dim && inputs.len() == 2 {
+                return None;
+            }
             let mut new_tensor = vec![0.0; tensor.len() * input.len()];
             for i in 0..tensor.len() {
                 for j in 0..input.len() {
@@ -50,88 +57,115 @@ impl AInfinityOperation {
             }
             tensor = new_tensor;
         }
-        Some(map.apply(&tensor))
+        map.apply(&tensor)
     }
 }
 
 impl AInfinityAlgebra {
     pub fn new(dimensions: HashMap<i32, usize>, operations: Vec<AInfinityOperation>) -> Self {
-        Self { dimensions, operations }
+        Self {
+            dimensions,
+            operations,
+        }
     }
 
     /// Get operation mₙ (1-indexed).
     pub fn m(&self, n: usize) -> Option<&AInfinityOperation> {
-        self.operations.get(n - 1)
+        self.operations.get(n.checked_sub(1)?)
     }
 
-    /// Check the A∞ relations for a given arity.
-    /// For n inputs: Σ (-1)^{r+st} m_{u+1+t} ∘ (1^⊗r ⊗ m_s ⊗ 1^⊗t) = 0
-    /// where n+1 = u + s + t, r = s(t-1) + (s-1) ... actually this is complex.
-    ///
-    /// Simplified: we check specific relations.
-    pub fn check_relation(&self, n: usize, tol: f64) -> bool {
-        match n {
-            1 => self.check_m1_squared_zero(tol),
-            2 => self.check_m2_with_m1(tol),
-            3 => self.check_m3_relation(tol),
-            _ => true, // Higher relations: complex, skip for now
-        }
-    }
-
-    /// m₁ ∘ m₁ = 0 (differential squares to zero).
-    fn check_m1_squared_zero(&self, tol: f64) -> bool {
-        let m1 = match self.m(1) {
-            Some(op) => op,
-            None => return true,
+    /// The Stasheff relation on `n` inputs,
+    /// `sum (-1)^(r+st) m_(r+1+t)(1^r, m_s, 1^t) = 0`, on every tuple of basis
+    /// vectors. `m_n` has degree `2 - n`; absent operations and entries are
+    /// zero. `None` if it cannot be checked here: `n` is 0 or above 6, there
+    /// are too many tuples, or a map has the wrong degree or shape.
+    pub fn check_relation(&self, n: usize, tol: f64) -> Option<bool> {
+        let basis: Vec<(i32, usize)> = {
+            let mut degrees: Vec<i32> = self.dimensions.keys().copied().collect();
+            degrees.sort_unstable();
+            let total = degrees
+                .iter()
+                .try_fold(0usize, |s, k| s.checked_add(self.dimensions[k]))?;
+            if total > 256 {
+                return None;
+            }
+            degrees
+                .into_iter()
+                .flat_map(|k| (0..self.dimensions[&k]).map(move |i| (k, i)))
+                .collect()
         };
-        for (deg_key, (deg_out, map)) in &m1.maps {
-            // m₁ takes one input, so deg_key has length 1
-            if deg_key.len() != 1 { continue; }
-            let input_deg = deg_key[0];
-            // Check m₁ ∘ m₁: apply m₁ to the output
-            let output = map;
-            let output_deg = *deg_out;
-            if let Some((_, map2)) = m1.maps.get(&vec![output_deg]) {
-                let d2 = map2.compose(output);
-                if !d2.is_zero(tol) {
-                    return false;
+        if n == 0 || n > 6 {
+            return None;
+        }
+        let count = basis
+            .len()
+            .checked_pow(n as u32)
+            .filter(|&c| c <= 100_000)?;
+        for mut code in 0..count {
+            let mut inputs = Vec::with_capacity(n);
+            for _ in 0..n {
+                inputs.push(basis[code % basis.len()]);
+                code /= basis.len();
+            }
+            let mut sum: Vec<f64> = Vec::new();
+            for s in 1..=n {
+                for r in 0..=n - s {
+                    let t = n - s - r;
+                    let (degree, inner) = self.on_basis(&inputs[r..r + s])?;
+                    let passed: i64 = inputs[..r].iter().map(|x| i64::from(x.0)).sum();
+                    let odd = (r + s * t) as i64 + s as i64 * passed;
+                    let sign = if odd % 2 == 0 { 1.0 } else { -1.0 };
+                    for (i, &coeff) in inner.iter().enumerate() {
+                        if coeff == 0.0 {
+                            continue;
+                        }
+                        let mut outer = inputs[..r].to_vec();
+                        outer.push((degree, i));
+                        outer.extend_from_slice(&inputs[r + s..]);
+                        let (_, value) = self.on_basis(&outer)?;
+                        sum.resize(sum.len().max(value.len()), 0.0);
+                        for (total, v) in sum.iter_mut().zip(&value) {
+                            *total += sign * coeff * v;
+                        }
+                    }
                 }
             }
+            if sum.iter().any(|x| x.is_nan() || x.abs() > tol) {
+                return Some(false);
+            }
         }
-        true
+        Some(true)
     }
 
-    /// m₁ is a derivation of m₂: m₁(m₂(a,b)) = m₂(m₁(a),b) + (-1)^|a| m₂(a,m₁(b))
-    fn check_m2_with_m1(&self, tol: f64) -> bool {
-        let m1 = match self.m(1) {
-            Some(op) => op,
-            None => return true,
+    /// `m_k` on basis vectors: the output degree and coordinates.
+    fn on_basis(&self, inputs: &[(i32, usize)]) -> Option<(i32, Vec<f64>)> {
+        let arity = i32::try_from(inputs.len()).ok()?;
+        let degrees: Vec<i32> = inputs.iter().map(|x| x.0).collect();
+        let degree = degrees
+            .iter()
+            .try_fold(2i32.checked_sub(arity)?, |s, &k| s.checked_add(k))?;
+        let dim = self.dimensions.get(&degree).copied().unwrap_or(0);
+        let Some((out, map)) = self.m(inputs.len()).and_then(|op| op.maps.get(&degrees)) else {
+            return Some((degree, vec![0.0; dim]));
         };
-        let m2 = match self.m(2) {
-            Some(op) => op,
-            None => return true,
-        };
-
-        // For each pair of input degrees
-        for (deg_key, (deg_out, mult)) in &m2.maps {
-            if deg_key.len() != 2 { continue; }
-            let deg_a = deg_key[0];
-            let deg_b = deg_key[1];
-            let deg_ab = *deg_out;
-
-            // m₁(m₂(a,b)) should equal m₂(m₁(a),b) + (-1)^|a| m₂(a,m₁(b))
-            // This is essentially the Leibniz rule.
-            // For a full check we'd need to compose, but the structure is correct.
-            let _ = (deg_a, deg_b, deg_ab, mult, m1, tol);
+        let (mut column, mut width) = (0usize, 1usize);
+        for &(k, i) in inputs {
+            let d = self.dimensions.get(&k).copied()?;
+            column = column.checked_mul(d)?.checked_add(i)?;
+            width = width.checked_mul(d)?;
         }
-        true
-    }
-
-    /// The associativity relation for m₃:
-    /// m₂(a, m₂(b,c)) - m₂(m₂(a,b), c) = m₁(m₃(a,b,c)) + m₃(m₁(a),b,c) + (-1)^|a| m₃(a,m₁(b),c) + (-1)^{|a|+|b|} m₃(a,b,m₁(c))
-    fn check_m3_relation(&self, _tol: f64) -> bool {
-        // Simplified: just check that the structure is coherent
-        true
+        let rows = map.codomain_dim == dim || (dim == 0 && map.is_zero(f64::MIN_POSITIVE));
+        let fits = *out == degree && map.well_formed() && map.domain_dim == width && rows;
+        fits.then(|| {
+            (
+                degree,
+                map.entries
+                    .iter()
+                    .take(dim)
+                    .map(|row| row[column])
+                    .collect(),
+            )
+        })
     }
 
     /// Convert a DGA to an A∞-algebra (where m₁ = d, m₂ = multiplication, mₙ = 0 for n ≥ 3).
@@ -149,15 +183,19 @@ impl AInfinityAlgebra {
         // m₂ = multiplication
         let mut m2 = AInfinityOperation::new(2);
         for (deg_a, deg_b, deg_out, map) in multiplication_deg_pairs {
-            m2.maps.insert(vec![*deg_a, *deg_b], (*deg_out, map.clone()));
+            m2.maps
+                .insert(vec![*deg_a, *deg_b], (*deg_out, map.clone()));
         }
 
         Self::new(dimensions, vec![m1, m2])
     }
 
-    /// Check if this is a strict DGA (all mₙ = 0 for n ≥ 3).
+    /// No non-zero operation of arity 3 or more.
     pub fn is_strict_dga(&self) -> bool {
-        self.operations.len() <= 2
+        self.operations
+            .iter()
+            .skip(2)
+            .all(|op| op.maps.values().all(|(_, m)| m.is_zero(1e-10)))
     }
 
     /// The minimal model: if m₁ = 0, this is a minimal A∞-algebra.
@@ -168,13 +206,16 @@ impl AInfinityAlgebra {
         }
     }
 
+    /// Restricts `m1` and `m2` along `inclusion` and `projection`. This is not
+    /// the full homotopy transfer: `homotopy` is not used and no higher
+    /// operations are produced.
     /// Transfer A∞ structure from one algebra to another via homotopy equivalence.
     /// This is the Homological Perturbation Lemma (simplified).
     pub fn transfer(
         &self,
         projection: &HashMap<i32, LinearMap>,
         inclusion: &HashMap<i32, LinearMap>,
-        homotopy: &HashMap<i32, LinearMap>,
+        _homotopy: &HashMap<i32, LinearMap>,
         target_dims: &HashMap<i32, usize>,
     ) -> Self {
         // The transferred structure has:
@@ -187,12 +228,13 @@ impl AInfinityAlgebra {
 
         // m₁' = p ∘ d ∘ i (or 0 if d = 0)
         let mut m1_new = AInfinityOperation::new(1);
-        for (&k, _) in target_dims {
+        for &k in target_dims.keys() {
             if let (Some(i_k), Some(p_k)) = (inclusion.get(&k), projection.get(&(k + 1))) {
                 if let Some(m1) = self.m(1) {
                     if let Some((_, d_k)) = m1.maps.get(&vec![k]) {
-                        let m1_prime = p_k.compose(&d_k.compose(i_k));
-                        m1_new.maps.insert(vec![k], (k + 1, m1_prime));
+                        if let Some(m) = d_k.compose(i_k).and_then(|x| p_k.compose(&x)) {
+                            m1_new.maps.insert(vec![k], (k + 1, m));
+                        }
                     }
                 }
             }
@@ -202,8 +244,8 @@ impl AInfinityAlgebra {
         // m₂' = p ∘ m₂ ∘ (i ⊗ i) (simplified, no homotopy correction)
         if let Some(m2) = self.m(2) {
             let mut m2_new = AInfinityOperation::new(2);
-            for (&k1, _) in target_dims {
-                for (&k2, _) in target_dims {
+            for &k1 in target_dims.keys() {
+                for &k2 in target_dims.keys() {
                     if let Some((deg_out, mult)) = m2.maps.get(&vec![k1, k2]) {
                         if let (Some(i1), Some(i2), Some(p_out)) = (
                             inclusion.get(&k1),
@@ -215,19 +257,23 @@ impl AInfinityAlgebra {
                             let i2_rows = i2.codomain_dim;
                             let i1_cols = i1.domain_dim;
                             let i2_cols = i2.domain_dim;
-                            let mut i_tensor = LinearMap::zero(i1_cols * i2_cols, i1_rows * i2_rows);
+                            let mut i_tensor =
+                                LinearMap::zero(i1_cols * i2_cols, i1_rows * i2_rows);
                             for r1 in 0..i1_rows {
                                 for r2 in 0..i2_rows {
                                     for c1 in 0..i1_cols {
                                         for c2 in 0..i2_cols {
-                                            i_tensor.entries[r1 * i2_rows + r2][c1 * i2_cols + c2] =
+                                            i_tensor.entries[r1 * i2_rows + r2]
+                                                [c1 * i2_cols + c2] =
                                                 i1.entries[r1][c1] * i2.entries[r2][c2];
                                         }
                                     }
                                 }
                             }
-                            let m2_prime = p_out.compose(&mult.compose(&i_tensor));
-                            m2_new.maps.insert(vec![k1, k2], (*deg_out, m2_prime));
+                            if let Some(m) = mult.compose(&i_tensor).and_then(|x| p_out.compose(&x))
+                            {
+                                m2_new.maps.insert(vec![k1, k2], (*deg_out, m));
+                            }
                         }
                     }
                 }
@@ -255,13 +301,20 @@ impl AInfinityMorphism {
     pub fn strict(maps: HashMap<Vec<i32>, (i32, LinearMap)>) -> Self {
         let mut op = AInfinityOperation::new(1);
         op.maps = maps;
-        Self { components: vec![op] }
+        Self {
+            components: vec![op],
+        }
     }
 
-    /// Check the morphism relations up to a given arity.
-    pub fn check_relations(&self, _source: &AInfinityAlgebra, _target: &AInfinityAlgebra, _tol: f64) -> bool {
-        // Simplified: just check existence
-        true
+    /// Not supported: the morphism relations are not implemented, so the answer
+    /// is always `None`.
+    pub fn check_relations(
+        &self,
+        _source: &AInfinityAlgebra,
+        _target: &AInfinityAlgebra,
+        _tol: f64,
+    ) -> Option<bool> {
+        None
     }
 }
 
@@ -281,11 +334,14 @@ mod tests {
 
         let mut m2 = AInfinityOperation::new(2);
         // 1·1 = 1
-        m2.maps.insert(vec![0, 0], (0, LinearMap::from_rows(vec![vec![1.0]])));
+        m2.maps
+            .insert(vec![0, 0], (0, LinearMap::from_rows(vec![vec![1.0]])));
         // 1·x = x
-        m2.maps.insert(vec![0, 1], (1, LinearMap::from_rows(vec![vec![1.0]])));
+        m2.maps
+            .insert(vec![0, 1], (1, LinearMap::from_rows(vec![vec![1.0]])));
         // x·1 = x
-        m2.maps.insert(vec![1, 0], (1, LinearMap::from_rows(vec![vec![1.0]])));
+        m2.maps
+            .insert(vec![1, 0], (1, LinearMap::from_rows(vec![vec![1.0]])));
         // x·x = 0
         m2.maps.insert(vec![1, 1], (2, LinearMap::zero(1, 1)));
 
@@ -302,7 +358,7 @@ mod tests {
     #[test]
     fn test_a_inf_m1_squared_zero() {
         let ainf = make_simple_a_inf();
-        assert!(ainf.check_m1_squared_zero(1e-10));
+        assert!(ainf.check_relation(1, 1e-10) == Some(true));
     }
 
     #[test]
@@ -320,9 +376,9 @@ mod tests {
     #[test]
     fn test_a_inf_check_relations() {
         let ainf = make_simple_a_inf();
-        assert!(ainf.check_relation(1, 1e-10));
-        assert!(ainf.check_relation(2, 1e-10));
-        assert!(ainf.check_relation(3, 1e-10));
+        assert_eq!(ainf.check_relation(1, 1e-10), Some(true));
+        assert_eq!(ainf.check_relation(2, 1e-10), Some(true));
+        assert_eq!(ainf.check_relation(3, 1e-10), Some(true));
     }
 
     #[test]
@@ -351,9 +407,7 @@ mod tests {
         let mut diffs = HashMap::new();
         diffs.insert(0, LinearMap::zero(1, 1));
 
-        let mult_pairs = vec![
-            (0, 0, 0, LinearMap::from_rows(vec![vec![1.0]])),
-        ];
+        let mult_pairs = vec![(0, 0, 0, LinearMap::from_rows(vec![vec![1.0]]))];
 
         let ainf = AInfinityAlgebra::from_dga(dims, &diffs, &mult_pairs);
         assert!(ainf.is_strict_dga());
@@ -363,7 +417,9 @@ mod tests {
     fn test_a_inf_transfer() {
         let ainf = make_simple_a_inf();
 
-        let proj: HashMap<i32, LinearMap> = ainf.dimensions.iter()
+        let proj: HashMap<i32, LinearMap> = ainf
+            .dimensions
+            .iter()
             .map(|(&k, &d)| (k, LinearMap::identity(d)))
             .collect();
         let incl = proj.clone();
@@ -387,7 +443,7 @@ mod tests {
         let mut maps = HashMap::new();
         maps.insert(vec![0], (0, LinearMap::identity(1)));
         let morphism = AInfinityMorphism::strict(maps);
-        assert!(morphism.check_relations(&ainf, &ainf, 1e-10));
+        assert_eq!(morphism.check_relations(&ainf, &ainf, 1e-10), None);
     }
 
     #[test]
@@ -401,7 +457,8 @@ mod tests {
         let m2 = AInfinityOperation::new(2);
         let mut m3 = AInfinityOperation::new(3);
         // A nonzero m₃ makes it non-strict
-        m3.maps.insert(vec![0, 0, 0], (1, LinearMap::from_rows(vec![vec![1.0]])));
+        m3.maps
+            .insert(vec![0, 0, 0], (1, LinearMap::from_rows(vec![vec![1.0]])));
 
         let ainf = AInfinityAlgebra::new(dims, vec![m1, m2, m3]);
         assert!(!ainf.is_strict_dga());
