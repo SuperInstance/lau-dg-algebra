@@ -1,14 +1,14 @@
 //! Massey products: higher-order cohomology operations.
 
-use crate::chain_complex::LinearMap;
+use crate::chain_complex::{rank_of, LinearMap};
+use crate::cohomology::find_kernel_basis;
 use crate::dga::DGA;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 
 /// A Massey product ⟨α₁, α₂, ..., αₙ⟩ is a higher-order cohomology operation.
 /// Given cocycles α₁, ..., αₙ with pairwise products cohomologous to zero,
 /// the Massey product is a subset of cohomology (defined up to indeterminacy).
-
+///
 /// A triple Massey product ⟨α, β, γ⟩.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TripleMasseyProduct {
@@ -31,13 +31,12 @@ pub struct TripleMasseyProduct {
 }
 
 impl TripleMasseyProduct {
-    /// Compute the triple Massey product ⟨α, β, γ⟩ in the given DGA.
-    ///
-    /// Requires:
-    /// - [α·β] = 0 in cohomology (so d(a₁₂) = α·β for some a₁₂)
-    /// - [β·γ] = 0 in cohomology (so d(a₂₃) = β·γ for some a₂₃)
-    ///
-    /// Then ⟨α, β, γ⟩ = [a₁₂·γ + (-1)^|α|·α·a₂₃]
+    /// A representative of `<alpha, beta, gamma>`: `u gamma - (-1)^|alpha| alpha v`
+    /// where `du = alpha beta` and `dv = beta gamma`. `indeterminacy` spans
+    /// `alpha H + H gamma` plus the coboundaries. `None` if the product is not
+    /// defined, the shapes are wrong, or the result is not a cocycle (the
+    /// algebra breaks the Leibniz rule or associativity).
+    #[allow(clippy::too_many_arguments)]
     pub fn compute(
         dga: &DGA,
         deg_a: i32,
@@ -48,72 +47,42 @@ impl TripleMasseyProduct {
         gamma: &[f64],
         tol: f64,
     ) -> Option<Self> {
-        // Step 1: Check that α, β, γ are cocycles
-        if let Some(d_alpha) = dga.d(deg_a, alpha) {
-            if d_alpha.iter().any(|x| x.abs() > tol) {
-                return None; // α is not a cocycle
-            }
+        let zero = |v: &[f64]| v.iter().all(|x| x.abs() <= tol);
+        if !dga.well_formed()
+            || !zero(&dga.d(deg_a, alpha)?)
+            || !zero(&dga.d(deg_b, beta)?)
+            || !zero(&dga.d(deg_c, gamma)?)
+        {
+            return None;
         }
-        if let Some(d_beta) = dga.d(deg_b, beta) {
-            if d_beta.iter().any(|x| x.abs() > tol) {
-                return None;
-            }
-        }
-        if let Some(d_gamma) = dga.d(deg_c, gamma) {
-            if d_gamma.iter().any(|x| x.abs() > tol) {
-                return None;
-            }
+        let deg_ab = deg_a.checked_add(deg_b)?;
+        let deg_bc = deg_b.checked_add(deg_c)?;
+        let (du, dv) = (deg_ab.checked_sub(1)?, deg_bc.checked_sub(1)?);
+        let u = find_primitive(dga, du, &dga.product(deg_a, alpha, deg_b, beta)?, tol)?;
+        let v = find_primitive(dga, dv, &dga.product(deg_b, beta, deg_c, gamma)?, tol)?;
+
+        let result_degree = deg_ab.checked_add(deg_c)?.checked_sub(1)?;
+        let sign = if deg_a % 2 == 0 { -1.0 } else { 1.0 };
+        let left = dga.product(du, &u, deg_c, gamma)?;
+        let right = dga.product(deg_a, alpha, dv, &v)?;
+        let result: Vec<f64> = left.iter().zip(&right).map(|(l, r)| l + sign * r).collect();
+        if !zero(&dga.d(result_degree, &result)?) {
+            return None;
         }
 
-        // Step 2: Compute α·β and β·γ
-        let ab = dga.multiplication.multiply(deg_a, alpha, deg_b, beta)?;
-        let bc = dga.multiplication.multiply(deg_b, beta, deg_c, gamma)?;
-
-        // Step 3: Check they are coboundaries (d(something))
-        // For a simplified version, we check if they're zero in cohomology
-        let deg_ab = deg_a + deg_b;
-        let deg_bc = deg_b + deg_c;
-
-        // If α·β = 0 exactly, then a₁₂ = 0 works
-        // Otherwise, we need to find a primitive (this is the hard part)
-        let a12 = if ab.iter().all(|x| x.abs() < tol) {
-            vec![0.0; dga.graded_vs.dim(deg_ab - 1).max(1)]
-        } else {
-            // Try to find a primitive: solve d(x) = ab
-            find_primitive(dga, deg_ab - 1, &ab, tol)?
+        let cocycles = |k: i32| match dga.differential.get(&k) {
+            Some(d) => find_kernel_basis(d, dga.graded_vs.dim(k)),
+            None => LinearMap::identity(dga.graded_vs.dim(k)).entries,
         };
-
-        let a23 = if bc.iter().all(|x| x.abs() < tol) {
-            vec![0.0; dga.graded_vs.dim(deg_bc - 1).max(1)]
-        } else {
-            find_primitive(dga, deg_bc - 1, &bc, tol)?
-        };
-
-        // Step 4: Compute the Massey product
-        // ⟨α, β, γ⟩ = [(-1)^|α|·a₁₂·γ + α·a₂₃]
-        // Wait, the sign convention: ⟨α,β,γ⟩ = a₁₂·γ + (-1)^{|α|+1} α·a₂₃
-        // There are different conventions; we use:
-        // ⟨α,β,γ⟩ = (-1)^{|α|-1} a₁₂·γ + (-1)^{|α|} α·a₂₃
-        let sign = if deg_a % 2 == 0 { 1.0 } else { -1.0 };
-
-        let a12_gamma = dga
-            .multiplication
-            .multiply(deg_ab - 1, &a12, deg_c, gamma)
-            .unwrap_or_default();
-
-        let alpha_a23 = dga
-            .multiplication
-            .multiply(deg_a, alpha, deg_bc - 1, &a23)
-            .unwrap_or_default();
-
-        let result_deg = deg_a + deg_b + deg_c - 1;
-        let max_len = a12_gamma.len().max(alpha_a23.len());
-        let mut result = vec![0.0; max_len];
-        for i in 0..a12_gamma.len() {
-            result[i] += a12_gamma[i];
+        let mut indeterminacy = result_degree
+            .checked_sub(1)
+            .and_then(|p| dga.differential.get(&p))
+            .map_or_else(Vec::new, |d| d.transpose().entries);
+        for z in cocycles(dv) {
+            indeterminacy.push(dga.product(deg_a, alpha, dv, &z)?);
         }
-        for i in 0..alpha_a23.len() {
-            result[i] += sign * alpha_a23[i];
+        for z in cocycles(du) {
+            indeterminacy.push(dga.product(du, &z, deg_c, gamma)?);
         }
 
         Some(Self {
@@ -124,14 +93,21 @@ impl TripleMasseyProduct {
             beta: beta.to_vec(),
             gamma: gamma.to_vec(),
             result,
-            result_degree: result_deg,
-            indeterminacy: Vec::new(),
+            result_degree,
+            indeterminacy,
         })
     }
 
-    /// Check if the Massey product is zero (trivial).
+    /// Whether the product contains zero: the representative lies in the span
+    /// of `indeterminacy`, or is zero within `tol`.
     pub fn is_trivial(&self, tol: f64) -> bool {
-        self.result.iter().all(|x| x.abs() < tol)
+        if self.result.iter().all(|x| x.abs() <= tol) {
+            return true;
+        }
+        let mut span = self.indeterminacy.clone();
+        let rank = rank_of(span.clone());
+        span.push(self.result.clone());
+        rank_of(span) == rank
     }
 }
 
@@ -152,122 +128,69 @@ impl MasseyProduct {
         cocycles.iter().map(|(d, _)| *d).sum::<i32>() - (cocycles.len() as i32 - 1)
     }
 
-    /// Check if a defining system exists for the given cocycles.
-    /// This is simplified: we check that pairwise products are coboundaries.
-    pub fn defining_system_exists(&self, dga: &DGA, tol: f64) -> bool {
-        if self.cocycles.len() < 2 {
-            return false;
+    /// Checks what can be decided: every class is a cocycle and every adjacent
+    /// product is a coboundary. That settles lengths 2 and 3. For longer
+    /// products `Some(true)` cannot be shown here, so a passing check is `None`.
+    pub fn defining_system_exists(&self, dga: &DGA, tol: f64) -> Option<bool> {
+        if self.cocycles.len() < 2 || !dga.well_formed() {
+            return None;
         }
-        for i in 0..self.cocycles.len() - 1 {
-            let (deg_a, ref a) = self.cocycles[i];
-            let (deg_b, ref b) = self.cocycles[i + 1];
-            if let Some(ab) = dga.multiplication.multiply(deg_a, a, deg_b, b) {
-                // Check if ab is a coboundary
-                if let Some(d_ab) = dga.d(deg_a + deg_b, &ab) {
-                    // d(ab) should be 0 (since a, b are cocycles)
-                    // We need ab to be exact, i.e., ab = d(something)
-                    // Simplified check: if ab = 0, it works
-                    if !ab.iter().all(|x| x.abs() < tol) {
-                        return false;
-                    }
-                }
+        for (k, a) in &self.cocycles {
+            if dga.d(*k, a)?.iter().any(|x| x.abs() > tol) {
+                return Some(false);
             }
         }
-        true
-    }
-
-    /// Compute indeterminacy of the Massey product.
-    pub fn indeterminacy(&self) -> Vec<Vec<f64>> {
-        // The indeterminacy comes from the choices of primitives
-        // For a triple product: α·H^{deg_c} + H^{deg_a}·γ
-        // Simplified: return empty (no indeterminacy tracking)
-        Vec::new()
+        if self.cocycles.len() == 2 {
+            return Some(true);
+        }
+        for pair in self.cocycles.windows(2) {
+            let (p, a) = &pair[0];
+            let (q, b) = &pair[1];
+            let ab = dga.product(*p, a, *q, b)?;
+            let degree = p.checked_add(*q)?.checked_sub(1)?;
+            if find_primitive(dga, degree, &ab, tol).is_none() {
+                return Some(false);
+            }
+        }
+        (self.cocycles.len() == 3).then_some(true)
     }
 }
 
-/// Try to find x such that d(x) = target.
-fn find_primitive(dga: &DGA, deg_x: i32, target: &[f64], tol: f64) -> Option<Vec<f64>> {
-    if let Some(d_x) = dga.differential.get(&deg_x) {
-        // Try to solve d_x * x = target
-        // Use a simple approach: augmented row reduction
-        let rows = d_x.codomain_dim;
-        let cols = d_x.domain_dim;
-
-        if rows == 0 || target.is_empty() {
-            return Some(vec![0.0; cols]);
-        }
-
-        // Build augmented matrix [d_x | target]
-        let mut aug = vec![vec![0.0; cols + 1]; rows];
-        for i in 0..rows {
-            for j in 0..cols {
-                aug[i][j] = d_x.entries[i][j];
-            }
-            aug[i][cols] = target[i];
-        }
-
-        // Row reduce
-        let mut pivot_row = 0;
-        let mut pivot_cols = Vec::new();
-        for col in 0..cols {
-            let mut found = None;
-            for row in pivot_row..rows {
-                if aug[row][col].abs() > tol {
-                    found = Some(row);
-                    break;
-                }
-            }
-            if let Some(pr) = found {
-                aug.swap(pivot_row, pr);
-                let scale = aug[pivot_row][col];
-                for j in 0..=cols {
-                    aug[pivot_row][j] /= scale;
-                }
-                for row in 0..rows {
-                    if row != pivot_row {
-                        let factor = aug[row][col];
-                        for j in 0..=cols {
-                            aug[row][j] -= factor * aug[pivot_row][j];
-                        }
-                    }
-                }
-                pivot_cols.push(col);
-                pivot_row += 1;
-            }
-        }
-
-        // Check consistency
-        for row in pivot_row..rows {
-            if aug[row][cols].abs() > tol {
-                // Inconsistent: target is not in the image
-                return None;
-            }
-        }
-
-        // Extract solution (set free variables to 0)
-        let mut x = vec![0.0; cols];
-        for (i, &col) in pivot_cols.iter().enumerate() {
-            if i < rows {
-                x[col] = aug[i][cols];
-            }
-        }
-        Some(x)
-    } else {
-        None
+/// Some `x` of degree `k` with `dx = target`.
+fn find_primitive(dga: &DGA, k: i32, target: &[f64], tol: f64) -> Option<Vec<f64>> {
+    let cols = dga.graded_vs.dim(k);
+    if target.iter().all(|x| x.abs() <= tol) {
+        return Some(vec![0.0; cols]);
     }
+    // Solve [d | -target] (x, 1) = 0.
+    let mut system = dga.differential.get(&k)?.clone();
+    system.domain_dim += 1;
+    for (row, t) in system.entries.iter_mut().zip(target) {
+        row.push(-t);
+    }
+    let solution = find_kernel_basis(&system, cols + 1)
+        .into_iter()
+        .find(|v| v[cols] == 1.0)?;
+    let x = solution[..cols].to_vec();
+    let dx = dga.d(k, &x)?;
+    dx.iter()
+        .zip(target)
+        .all(|(a, b)| (a - b).abs() <= tol.max(1e-9))
+        .then_some(x)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::graded::GradedVectorSpace;
+    use std::collections::HashMap;
 
     fn make_ext_dga_trivial_d() -> DGA {
         let mut dims = HashMap::new();
         dims.insert(0, 1);
         dims.insert(1, 1);
         dims.insert(2, 1);
-        let gvs = GradedVectorSpace::new(dims);
+        let _gvs = GradedVectorSpace::new(dims);
 
         let mut tables = HashMap::new();
         // Unit in degree 0
@@ -350,7 +273,7 @@ mod tests {
         // But we need the differential from degree 1 to find it
         // Since d=0, 0 = d(a12) = 0 with a12 = anything. find_primitive will find a12 = 0.
         // Actually find_primitive for target=0 should work with zero d.
-        if let Some(r) = &result {
+        if let Some(_r) = &result {
             // The result should be 0 since everything is trivial
             // Not testing specifics, just that it computes
         }
@@ -384,7 +307,7 @@ mod tests {
             result: vec![0.0],
         };
         // x·x = 0 so defining system exists (pairwise products are zero)
-        assert!(mp.defining_system_exists(&dga, 1e-10));
+        assert_eq!(mp.defining_system_exists(&dga, 1e-10), Some(true));
     }
 
     #[test]
@@ -413,6 +336,6 @@ mod tests {
     fn test_triple_massey_degree() {
         // Test the static method directly
         let cocycles: Vec<(i32, Vec<f64>)> = vec![(0, vec![1.0]), (0, vec![1.0]), (0, vec![1.0])];
-        assert_eq!(MasseyProduct::result_degree(&cocycles), 0 + 0 + 0 - 2); // -2
+        assert_eq!(MasseyProduct::result_degree(&cocycles), 0 - 2); // -2
     }
 }

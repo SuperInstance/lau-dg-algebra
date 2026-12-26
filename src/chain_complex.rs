@@ -1,7 +1,7 @@
 //! Chain complexes: ... → Vⁿ → Vⁿ⁺¹ → ... with d² = 0.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 /// A linear map from Vᵏ (dim `domain_dim`) to Vᵏ⁺¹ (dim `codomain_dim`),
 /// stored as a row-major matrix.
@@ -39,28 +39,39 @@ impl LinearMap {
         }
     }
 
-    /// Apply to a vector.
-    pub fn apply(&self, v: &[f64]) -> Vec<f64> {
-        let mut result = vec![0.0; self.codomain_dim];
-        for i in 0..self.codomain_dim {
-            for j in 0..self.domain_dim {
-                result[i] += self.entries[i][j] * v[j];
-            }
-        }
-        result
+    /// `None` if the map or the vector has the wrong shape.
+    pub fn apply(&self, v: &[f64]) -> Option<Vec<f64>> {
+        (self.well_formed() && v.len() == self.domain_dim).then(|| {
+            self.entries
+                .iter()
+                .map(|row| row.iter().zip(v).map(|(a, b)| a * b).sum())
+                .collect()
+        })
     }
 
-    /// Compose two maps: self ∘ other.
-    pub fn compose(&self, other: &Self) -> Self {
+    /// Whether `entries` has the stated shape and only finite numbers.
+    pub fn well_formed(&self) -> bool {
+        self.entries.len() == self.codomain_dim
+            && self
+                .entries
+                .iter()
+                .all(|r| r.len() == self.domain_dim && r.iter().all(|x| x.is_finite()))
+    }
+
+    /// `self` after `other`, or `None` if the shapes do not fit.
+    pub fn compose(&self, other: &Self) -> Option<Self> {
+        if !self.well_formed() || !other.well_formed() || other.codomain_dim != self.domain_dim {
+            return None;
+        }
         let mut result = Self::zero(other.domain_dim, self.codomain_dim);
-        for i in 0..self.codomain_dim {
-            for j in 0..other.domain_dim {
-                for k in 0..self.domain_dim {
-                    result.entries[i][j] += self.entries[i][k] * other.entries[k][j];
+        for (out, row) in result.entries.iter_mut().zip(&self.entries) {
+            for (a, other_row) in row.iter().zip(&other.entries) {
+                for (o, b) in out.iter_mut().zip(other_row) {
+                    *o += a * b;
                 }
             }
         }
-        result
+        Some(result)
     }
 
     /// Check if this map is (approximately) zero.
@@ -100,42 +111,10 @@ impl LinearMap {
         })
     }
 
-    /// Matrix rank (via row reduction, approximate).
+    /// Numerical rank. Pivots below `1e-10` times the largest entry count as
+    /// zero. Call [`LinearMap::well_formed`] first on data from outside.
     pub fn rank(&self) -> usize {
-        let mut mat = self.entries.clone();
-        let rows = mat.len();
-        if rows == 0 {
-            return 0;
-        }
-        let cols = mat[0].len();
-        let mut pivot_row = 0;
-        for col in 0..cols {
-            // Find pivot
-            let mut found = None;
-            for row in pivot_row..rows {
-                if mat[row][col].abs() > 1e-10 {
-                    found = Some(row);
-                    break;
-                }
-            }
-            if let Some(pr) = found {
-                mat.swap(pivot_row, pr);
-                let scale = mat[pivot_row][col];
-                for j in 0..cols {
-                    mat[pivot_row][j] /= scale;
-                }
-                for row in 0..rows {
-                    if row != pivot_row {
-                        let factor = mat[row][col];
-                        for j in 0..cols {
-                            mat[row][j] -= factor * mat[pivot_row][j];
-                        }
-                    }
-                }
-                pivot_row += 1;
-            }
-        }
-        pivot_row
+        rank_of(self.entries.clone())
     }
 
     /// Transpose.
@@ -182,17 +161,26 @@ impl ChainComplex {
         }
     }
 
-    /// Check that d² = 0 for all degrees.
+    /// Every differential `d_k` maps degree `k` to degree `k + 1`, has finite
+    /// entries, and no degree is larger than [`MAX_DIM`].
+    pub fn well_formed(&self) -> bool {
+        self.dimensions.values().all(|&d| d <= MAX_DIM)
+            && self.differentials.iter().all(|(&k, d)| {
+                d.well_formed()
+                    && d.domain_dim == self.dim(k)
+                    && k.checked_add(1)
+                        .is_some_and(|n| d.codomain_dim == self.dim(n))
+            })
+    }
+
+    /// False also when the complex is not well formed.
     pub fn check_d_squared_zero(&self, tol: f64) -> bool {
-        for (&k, d_k) in &self.differentials {
-            if let Some(d_k1) = self.differentials.get(&(k + 1)) {
-                let d2 = d_k1.compose(d_k);
-                if !d2.is_zero(tol) {
-                    return false;
-                }
-            }
-        }
-        true
+        self.well_formed()
+            && self.differentials.iter().all(|(&k, d_k)| {
+                self.differentials
+                    .get(&(k + 1))
+                    .is_none_or(|next| next.compose(d_k).is_some_and(|d2| d2.is_zero(tol)))
+            })
     }
 
     /// Dimension of Vᵏ.
@@ -200,29 +188,25 @@ impl ChainComplex {
         *self.dimensions.get(&k).unwrap_or(&0)
     }
 
-    /// Compute Betti numbers: βₖ = dim ker(dₖ) - dim im(dₖ₋₁).
-    pub fn betti_numbers(&self) -> HashMap<i32, usize> {
-        let mut betti = HashMap::new();
-        let degrees = self.degrees();
-        for &k in &degrees {
-            let dk_dim = self.dim(k);
-            let ker_d = if let Some(ref d_k) = self.differentials.get(&k) {
-                d_k.kernel_dim()
-            } else {
-                dk_dim
-            };
-            let im_d_prev = if let Some(ref d_prev) = self.differentials.get(&(k - 1)) {
-                d_prev.image_dim()
-            } else {
-                0
-            };
-            if ker_d >= im_d_prev {
-                betti.insert(k, ker_d - im_d_prev);
-            } else {
-                betti.insert(k, 0);
-            }
+    /// Betti numbers, or `None` if this is not a chain complex (bad shapes,
+    /// non-finite entries or `d^2 != 0`). A missing differential is zero.
+    pub fn betti_numbers(&self) -> Option<HashMap<i32, usize>> {
+        let largest = self
+            .differentials
+            .values()
+            .flat_map(|d| d.entries.iter().flatten())
+            .fold(1.0f64, |m, x| m.max(x.abs()));
+        if !self.check_d_squared_zero(1e-9 * largest * largest) {
+            return None;
         }
-        betti
+        let rank = |k: i32| self.differentials.get(&k).map_or(0, LinearMap::rank);
+        self.degrees()
+            .into_iter()
+            .map(|k| {
+                let into = k.checked_sub(1).map_or(0, rank);
+                Some((k, self.dim(k).checked_sub(rank(k) + into)?))
+            })
+            .collect()
     }
 
     /// All degrees present.
@@ -304,17 +288,51 @@ impl ChainComplex {
             .sum()
     }
 
-    /// Mapping cone of a chain map f: self → other.
-    pub fn mapping_cone(&self, other: &Self, f: &ChainMap) -> Self {
-        let mut dims = HashMap::new();
-        for (&k, &d) in &self.dimensions {
-            *dims.entry(k + 1).or_insert(0) += d;
+    /// The cone of `f: self -> other`: `C^n = self^(n+1) + other^n` with
+    /// `d(a, b) = (-da, fa + db)`. `None` unless `f` is a chain map between
+    /// two well formed complexes. Missing components of `f` are zero.
+    pub fn mapping_cone(&self, other: &Self, f: &ChainMap) -> Option<Self> {
+        if !f.check_chain_map(self, other, 1e-9) {
+            return None;
         }
-        for (&k, &d) in &other.dimensions {
-            *dims.entry(k).or_insert(0) += d;
+        let mut degrees: BTreeSet<i32> = other.dimensions.keys().copied().collect();
+        for &k in self.dimensions.keys() {
+            degrees.insert(k.checked_sub(1)?);
         }
-        // Simplified: we store direct sum dimensions, differentials would be block matrices
-        Self::new(dims, HashMap::new())
+        let parts = |n: i32| (n.checked_add(1).map_or(0, |m| self.dim(m)), other.dim(n));
+        let dims: HashMap<i32, usize> = degrees
+            .iter()
+            .map(|&n| (n, parts(n).0 + parts(n).1))
+            .collect();
+        let mut diffs = HashMap::new();
+        for &n in &degrees {
+            let next = n.checked_add(1)?;
+            let ((a, b), (a2, b2)) = (parts(n), parts(next));
+            if a + b == 0 || a2 + b2 == 0 {
+                continue;
+            }
+            let mut d = LinearMap::zero(a + b, a2 + b2);
+            let mut put = |block: Option<&LinearMap>, row: usize, col: usize, sign: f64| {
+                for (i, r) in block.iter().flat_map(|m| m.entries.iter().enumerate()) {
+                    for (j, x) in r.iter().enumerate() {
+                        d.entries[row + i][col + j] = sign * x;
+                    }
+                }
+            };
+            put(self.differentials.get(&next), 0, 0, -1.0);
+            put(f.maps.get(&next), a2, 0, 1.0);
+            put(other.differentials.get(&n), a2, a, 1.0);
+            diffs.insert(n, d);
+        }
+        Some(Self::new(dims, diffs))
+    }
+
+    /// Whether `f: self -> other` is a chain map inducing isomorphisms on
+    /// cohomology, decided by whether its cone is acyclic.
+    pub fn is_quasi_isomorphism(&self, other: &Self, f: &ChainMap) -> bool {
+        self.mapping_cone(other, f)
+            .and_then(|cone| cone.betti_numbers())
+            .is_some_and(|b| b.values().all(|&b| b == 0))
     }
 }
 
@@ -330,26 +348,29 @@ impl ChainMap {
         Self { maps }
     }
 
-    /// Check if this is a chain map: f ∘ d_C = d_D ∘ f.
+    /// `d f = f d` in every degree. A missing component or differential is
+    /// zero. False for badly shaped input.
     pub fn check_chain_map(&self, source: &ChainComplex, target: &ChainComplex, tol: f64) -> bool {
-        for (&k, f_k) in &self.maps {
-            let d_source = source.differentials.get(&k);
-            let d_target = target.differentials.get(&k);
-            // f_{k+1} ∘ d_k^source vs d_k^target ∘ f_k
-            if let (Some(d_s), Some(f_k1)) = (d_source, self.maps.get(&(k + 1))) {
-                let lhs = f_k1.compose(d_s);
-                if let Some(d_t) = d_target {
-                    let rhs = d_t.compose(f_k);
-                    let rhs_neg = rhs.scale(-1.0);
-                    if let Some(diff) = lhs.add(&rhs_neg) {
-                        if !diff.is_zero(tol) {
-                            return false;
-                        }
-                    }
-                }
-            }
-        }
-        true
+        let shaped = self.maps.iter().all(|(&k, m)| {
+            m.well_formed() && m.domain_dim == source.dim(k) && m.codomain_dim == target.dim(k)
+        });
+        shaped
+            && source.well_formed()
+            && target.well_formed()
+            && source.dimensions.keys().all(|&k| {
+                let Some(next) = k.checked_add(1) else {
+                    return false;
+                };
+                let (rows, cols) = (target.dim(next), source.dim(k));
+                let product = |a: Option<&LinearMap>, b: Option<&LinearMap>| match (a, b) {
+                    (Some(a), Some(b)) => a.compose(b),
+                    _ => Some(LinearMap::zero(cols, rows)),
+                };
+                let lhs = product(self.maps.get(&next), source.differentials.get(&k));
+                let rhs = product(target.differentials.get(&k), self.maps.get(&k));
+                matches!((lhs, rhs), (Some(l), Some(r))
+                    if l.add(&r.scale(-1.0)).is_some_and(|d| d.is_zero(tol)))
+            })
     }
 
     /// Zero chain map.
@@ -374,12 +395,41 @@ impl ChainMap {
         let mut maps = HashMap::new();
         for (&k, f) in &self.maps {
             if let Some(g) = other.maps.get(&k) {
-                maps.insert(k, f.compose(g));
+                if let Some(product) = f.compose(g) {
+                    maps.insert(k, product);
+                }
             }
         }
         Self { maps }
     }
 }
+
+/// Rank of a matrix given by rows of equal length (or of its transpose).
+pub(crate) fn rank_of(mut mat: Vec<Vec<f64>>) -> usize {
+    let cols = mat.iter().map(Vec::len).min().unwrap_or(0);
+    let largest = mat.iter().flatten().fold(0.0f64, |m, x| m.max(x.abs()));
+    let tol = largest * 1e-10;
+    let mut rank = 0;
+    for col in 0..cols {
+        let best =
+            (rank..mat.len()).max_by(|&a, &b| mat[a][col].abs().total_cmp(&mat[b][col].abs()));
+        let Some(best) = best.filter(|&r| mat[r][col].abs() > tol) else {
+            continue;
+        };
+        mat.swap(rank, best);
+        for row in rank + 1..mat.len() {
+            let factor = mat[row][col] / mat[rank][col];
+            for j in col..cols {
+                mat[row][j] -= factor * mat[rank][j];
+            }
+        }
+        rank += 1;
+    }
+    rank
+}
+
+/// Largest dimension of one degree that the cohomology routines accept.
+pub const MAX_DIM: usize = 4096;
 
 #[cfg(test)]
 mod tests {
@@ -397,13 +447,13 @@ mod tests {
     fn test_linear_map_identity() {
         let m = LinearMap::identity(3);
         let v = vec![1.0, 2.0, 3.0];
-        assert_eq!(m.apply(&v), v);
+        assert_eq!(m.apply(&v).unwrap(), v);
     }
 
     #[test]
     fn test_linear_map_apply() {
         let m = LinearMap::from_rows(vec![vec![1.0, 2.0], vec![3.0, 4.0]]);
-        let result = m.apply(&[1.0, 0.0]);
+        let result = m.apply(&[1.0, 0.0]).unwrap();
         assert!((result[0] - 1.0).abs() < 1e-10);
         assert!((result[1] - 3.0).abs() < 1e-10);
     }
@@ -412,7 +462,7 @@ mod tests {
     fn test_linear_map_compose() {
         let a = LinearMap::from_rows(vec![vec![1.0, 0.0], vec![0.0, 1.0]]);
         let b = LinearMap::from_rows(vec![vec![2.0, 0.0], vec![0.0, 3.0]]);
-        let c = a.compose(&b);
+        let c = a.compose(&b).unwrap();
         assert!((c.entries[0][0] - 2.0).abs() < 1e-10);
         assert!((c.entries[1][1] - 3.0).abs() < 1e-10);
     }
@@ -468,7 +518,7 @@ mod tests {
         let mut dims = HashMap::new();
         dims.insert(0, 1);
         let cc = ChainComplex::new(dims, HashMap::new());
-        let betti = cc.betti_numbers();
+        let betti = cc.betti_numbers().unwrap();
         assert_eq!(betti.get(&0), Some(&1));
     }
 
@@ -498,7 +548,7 @@ mod tests {
         let cc = ChainComplex::new(dims, HashMap::new());
         let id = ChainMap::identity(&cc);
         let v = vec![1.0, 2.0];
-        assert_eq!(id.maps[&0].apply(&v), v);
+        assert_eq!(id.maps[&0].apply(&v), Some(v));
     }
 
     #[test]

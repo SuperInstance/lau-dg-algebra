@@ -89,7 +89,8 @@ impl GradedVectorSpace {
         let mut dims: HashMap<i32, usize> = HashMap::new();
         for (&p, &dp) in &self.dimensions {
             for (&q, &dq) in &other.dimensions {
-                *dims.entry(p + q).or_insert(0) += dp * dq;
+                let d = dims.entry(p.saturating_add(q)).or_insert(0);
+                *d = d.saturating_add(dp.saturating_mul(dq));
             }
         }
         Self::new(dims)
@@ -97,7 +98,11 @@ impl GradedVectorSpace {
 
     /// Shift: V[n]ᵏ = Vᵏ⁻ⁿ (suspension/desuspension).
     pub fn shift(&self, n: i32) -> Self {
-        let dims = self.dimensions.iter().map(|(&k, &d)| (k + n, d)).collect();
+        let dims = self
+            .dimensions
+            .iter()
+            .map(|(&k, &d)| (k.saturating_add(n), d))
+            .collect();
         Self::new(dims)
     }
 
@@ -139,7 +144,7 @@ impl GradedVectorSpace {
 }
 
 /// A homogeneous element of a graded vector space, with value stored
-/// as a nalgebra vector for the component in its degree.
+/// as a vector for the component in its degree.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GradedVec {
     pub degree: i32,
@@ -259,22 +264,20 @@ impl GeneralGradedVec {
     pub fn top_degree(&self) -> Option<i32> {
         self.degrees()
             .into_iter()
-            .filter(|&k| !self.components[&k].iter().all(|x| x.abs() < 1e-12))
-            .last()
+            .rfind(|&k| !self.components[&k].iter().all(|x| x.abs() < 1e-12))
     }
 
     /// The bottom degree with nonzero component.
     pub fn bottom_degree(&self) -> Option<i32> {
         self.degrees()
             .into_iter()
-            .filter(|&k| !self.components[&k].iter().all(|x| x.abs() < 1e-12))
-            .next()
+            .find(|&k| !self.components[&k].iter().all(|x| x.abs() < 1e-12))
     }
 }
 
 /// Koszul sign: (-1)^{|a||b|}.
 pub fn koszul_sign(deg_a: i32, deg_b: i32) -> f64 {
-    if (deg_a * deg_b) % 2 == 0 {
+    if deg_a % 2 == 0 || deg_b % 2 == 0 {
         1.0
     } else {
         -1.0

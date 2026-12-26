@@ -1,77 +1,43 @@
 //! Quasi-isomorphisms: DGA maps inducing isomorphism on cohomology.
 
-use crate::chain_complex::LinearMap;
+use crate::chain_complex::{ChainMap, LinearMap};
 use crate::cohomology::Cohomology;
 use crate::dga::{DGAMorphism, DGA};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// Check if a DGA morphism induces an isomorphism on cohomology.
+/// Whether `morphism` is a map of differential graded algebras (in every pair
+/// of degrees) that induces isomorphisms on cohomology.
 pub fn is_quasi_isomorphism(source: &DGA, target: &DGA, morphism: &DGAMorphism, tol: f64) -> bool {
-    // 1. Must be a chain map
-    if !morphism.check_chain_map(source, target, tol) {
-        return false;
-    }
-
-    // 2. Must induce isomorphism on cohomology
-    let h_source = Cohomology::from_dga(source);
-    let h_target = Cohomology::from_dga(target);
-
-    // Check that induced maps on cohomology are isomorphisms
-    let all_degrees: std::collections::HashSet<i32> = h_source
-        .betti
-        .keys()
-        .chain(h_target.betti.keys())
-        .copied()
-        .collect();
-
-    for &k in &all_degrees {
-        let b_s = h_source.betti_number(k);
-        let b_t = h_target.betti_number(k);
-        if b_s != b_t {
-            return false;
-        }
-        // If Betti numbers match and are nonzero, check that the map has full rank
-        if b_s > 0 {
-            if let Some(f_k) = morphism.maps.get(&k) {
-                if f_k.rank() < b_s {
-                    return false;
-                }
-            } else {
-                return false;
-            }
-        }
-    }
-    true
+    let degrees = source.graded_vs.degrees();
+    morphism.check_chain_map(source, target, tol)
+        && degrees.iter().all(|&p| {
+            degrees
+                .iter()
+                .all(|&q| morphism.check_algebra_map(source, target, p, q, tol))
+        })
+        && source.as_chain_complex().is_quasi_isomorphism(
+            &target.as_chain_complex(),
+            &ChainMap::new(morphism.maps.clone()),
+        )
 }
 
-/// Check if two DGAs are quasi-isomorphic (there exists a zig-zag of quasi-isos).
-/// This is a simplified check: we compare cohomology algebras.
-pub fn are_quasi_isomorphic(dga_a: &DGA, dga_b: &DGA) -> bool {
-    let h_a = Cohomology::from_dga(dga_a);
-    let h_b = Cohomology::from_dga(dga_b);
-
-    // Same Betti numbers is necessary (but not sufficient)
-    if h_a.total_betti() != h_b.total_betti() {
-        return false;
-    }
-
-    let all_degrees: std::collections::HashSet<i32> =
-        h_a.betti.keys().chain(h_b.betti.keys()).copied().collect();
-
-    for &k in &all_degrees {
-        if h_a.betti_number(k) != h_b.betti_number(k) {
-            return false;
-        }
-    }
-    true
+/// `Some(false)` when the Betti numbers differ. Equal Betti numbers do not show
+/// that two algebras are quasi-isomorphic, so that case is `None`, as is input
+/// that is not a chain complex.
+pub fn are_quasi_isomorphic(dga_a: &DGA, dga_b: &DGA) -> Option<bool> {
+    let betti = |dga: &DGA| {
+        let mut b = dga.as_chain_complex().betti_numbers()?;
+        b.retain(|_, v| *v > 0);
+        Some(b)
+    };
+    (betti(dga_a)? != betti(dga_b)?).then_some(false)
 }
 
 /// A quasi-isomorphism with its induced map on cohomology.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QuasiIsomorphism {
     pub morphism: DGAMorphism,
-    pub induced_cohomology_map: HashMap<i32, LinearMap>,
     pub source_cohomology: Cohomology,
     pub target_cohomology: Cohomology,
 }
@@ -83,35 +49,14 @@ impl QuasiIsomorphism {
             return None;
         }
 
-        let source_cohomology = Cohomology::from_dga(source);
-        let target_cohomology = Cohomology::from_dga(target);
-
-        // The induced maps on cohomology are the restrictions of the original maps
-        let induced = morphism.maps.clone();
+        let source_cohomology = Cohomology::from_dga(source)?;
+        let target_cohomology = Cohomology::from_dga(target)?;
 
         Some(Self {
             morphism,
-            induced_cohomology_map: induced,
             source_cohomology,
             target_cohomology,
         })
-    }
-
-    /// The inverse quasi-isomorphism (if it exists).
-    pub fn inverse(&self) -> Option<QuasiIsomorphism> {
-        // Check that induced maps are invertible
-        let mut inv_maps: HashMap<i32, LinearMap> = HashMap::new();
-        for (&k, f_k) in &self.morphism.maps {
-            let rank = f_k.rank();
-            let dim = f_k.domain_dim;
-            if rank != dim || rank != f_k.codomain_dim {
-                return None;
-            }
-            // For invertible matrices, we could compute the inverse
-            // For now, just check square and full rank
-        }
-        // Would need actual inverse computation
-        None
     }
 
     /// Verify this is indeed a quasi-isomorphism.
@@ -141,7 +86,9 @@ impl DGAHomotopy {
         Self { maps }
     }
 
-    /// Verify the homotopy equation: f - g = dV ∘ h + h ∘ dW.
+    /// `f - g = d h + h d` in every degree of the source, with `h_k` going from
+    /// degree `k` of the source to degree `k - 1` of the target. Absent maps
+    /// are zero.
     pub fn verify(
         &self,
         source: &DGA,
@@ -150,44 +97,36 @@ impl DGAHomotopy {
         g: &DGAMorphism,
         tol: f64,
     ) -> bool {
-        for (&k, h_k) in &self.maps {
-            // (f - g)_k
-            let f_k = f.maps.get(&k);
-            let g_k = g.maps.get(&k);
-            let fg_diff = match (f_k, g_k) {
-                (Some(a), Some(b)) => a.add(&b.scale(-1.0)),
-                (Some(a), None) => Some(a.clone()),
-                (None, Some(b)) => Some(b.scale(-1.0)),
-                (None, None) => continue,
-            };
-
-            // dV_{k-1} ∘ h_k + h_{k+1} ∘ dW_k
-            let mut dh_plus_hd = if let Some(dv_prev) = target.differential.get(&(k - 1)) {
-                dv_prev.compose(h_k)
-            } else {
-                LinearMap::zero(h_k.domain_dim, 0)
-            };
-
-            if let Some(h_k1) = self.maps.get(&(k + 1)) {
-                if let Some(dw_k) = source.differential.get(&k) {
-                    let hd = h_k1.compose(dw_k);
-                    dh_plus_hd = match dh_plus_hd.add(&hd) {
-                        Some(m) => m,
-                        None => return false,
-                    };
-                }
-            }
-
-            if let Some(ref expected) = fg_diff {
-                let diff = dh_plus_hd.add(&expected.scale(-1.0));
-                if let Some(d) = diff {
-                    if !d.is_zero(tol) {
-                        return false;
-                    }
-                }
-            }
-        }
-        true
+        let shaped = self.maps.iter().all(|(&k, h)| {
+            h.well_formed()
+                && h.domain_dim == source.graded_vs.dim(k)
+                && k.checked_sub(1)
+                    .is_some_and(|p| h.codomain_dim == target.graded_vs.dim(p))
+        });
+        shaped
+            && source.well_formed()
+            && target.well_formed()
+            && source.graded_vs.degrees().into_iter().all(|k| {
+                let (Some(prev), Some(next)) = (k.checked_sub(1), k.checked_add(1)) else {
+                    return false;
+                };
+                let (cols, rows) = (source.graded_vs.dim(k), target.graded_vs.dim(k));
+                let zero = || Some(LinearMap::zero(cols, rows));
+                let component = |m: &DGAMorphism| m.maps.get(&k).cloned().or_else(zero);
+                let product = |a: Option<&LinearMap>, b: Option<&LinearMap>| match (a, b) {
+                    (Some(a), Some(b)) => a.compose(b),
+                    _ => zero(),
+                };
+                let dh = product(target.differential.get(&prev), self.maps.get(&k));
+                let hd = product(self.maps.get(&next), source.differential.get(&k));
+                let (Some(dh), Some(hd), Some(f), Some(g)) = (dh, hd, component(f), component(g))
+                else {
+                    return false;
+                };
+                f.add(&g.scale(-1.0))
+                    .and_then(|diff| dh.add(&hd)?.add(&diff.scale(-1.0)))
+                    .is_some_and(|rest| rest.is_zero(tol))
+            })
     }
 }
 
@@ -232,7 +171,7 @@ mod tests {
     fn test_quasi_iso_same_cohomology() {
         let dga_a = make_ext_dga();
         let dga_b = make_ext_dga();
-        assert!(are_quasi_isomorphic(&dga_a, &dga_b));
+        assert_eq!(are_quasi_isomorphic(&dga_a, &dga_b), None);
     }
 
     #[test]
@@ -248,7 +187,7 @@ mod tests {
             crate::dga::MultiplicationTable::empty(),
         );
 
-        assert!(!are_quasi_isomorphic(&dga_a, &dga_b));
+        assert_eq!(are_quasi_isomorphic(&dga_a, &dga_b), Some(false));
     }
 
     #[test]

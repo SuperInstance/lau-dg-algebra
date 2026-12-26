@@ -1,6 +1,6 @@
 //! Derived category: chain complexes up to quasi-isomorphism.
 
-use crate::chain_complex::{ChainComplex, ChainMap, LinearMap};
+use crate::chain_complex::{ChainComplex, ChainMap};
 use crate::cohomology::Cohomology;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -20,8 +20,7 @@ impl DerivedObject {
         }
     }
 
-    /// The cohomology of this object.
-    pub fn cohomology(&self) -> Cohomology {
+    pub fn cohomology(&self) -> Option<Cohomology> {
         Cohomology::from_chain_complex(&self.complex)
     }
 
@@ -36,23 +35,18 @@ impl DerivedObject {
         DerivedObject::new(sum, &format!("{} ⊕ {}", self.name, other.name))
     }
 
-    /// Check if this is acyclic (all cohomology is zero).
+    /// False also when this is not a chain complex.
     pub fn is_acyclic(&self) -> bool {
-        self.cohomology().is_trivial()
+        self.cohomology().is_some_and(|c| c.is_trivial())
     }
 
-    /// Check if this is a perfect complex (bounded, finite dimensional).
+    /// Over a field every well formed bounded finite complex is perfect.
     pub fn is_perfect(&self) -> bool {
-        let degrees = self.complex.degrees();
-        if degrees.is_empty() {
-            return true;
-        }
-        let min_deg = *degrees.first().unwrap();
-        let max_deg = *degrees.last().unwrap();
-        // Bounded and finite dimensional
-        (max_deg - min_deg) < 1000 && self.complex.dimensions.values().all(|&d| d < 10000)
+        self.complex.betti_numbers().is_some()
     }
 
+    /// Drops the degrees above `n` (the "stupid" truncation, which does not
+    /// keep cohomology in degree `n`).
     /// Truncate at degree n (brutal truncation).
     pub fn truncate(&self, n: i32) -> Self {
         let dims = self
@@ -66,12 +60,12 @@ impl DerivedObject {
             .complex
             .differentials
             .iter()
-            .filter(|(&k, _)| k <= n)
-            .map(|(&k, ref v)| (k, (*v).clone()))
+            .filter(|(&k, _)| k < n)
+            .map(|(&k, v)| (k, v.clone()))
             .collect();
         DerivedObject::new(
             ChainComplex::new(dims, diffs),
-            &format!("τ_≤{} {}", n, self.name),
+            &format!("σ_≤{} {}", n, self.name),
         )
     }
 }
@@ -104,33 +98,21 @@ impl DerivedMorphism {
     }
 
     /// Check if this morphism is zero in the derived category.
-    pub fn is_zero(&self, source: &ChainComplex, target: &ChainComplex, tol: f64) -> bool {
+    pub fn is_zero(&self, _source: &ChainComplex, _target: &ChainComplex, tol: f64) -> bool {
         // A morphism is zero in the derived category if it factors through an acyclic complex
         // Simplified: check if all component maps are zero
         self.chain_map.maps.values().all(|m| m.is_zero(tol))
     }
 
-    /// Check if this is a quasi-isomorphism.
+    /// Whether this is a chain map inducing isomorphisms on cohomology. The
+    /// tolerance argument is not used.
     pub fn is_quasi_isomorphism(
         &self,
         source: &ChainComplex,
         target: &ChainComplex,
-        tol: f64,
+        _tol: f64,
     ) -> bool {
-        let h_source = Cohomology::from_chain_complex(source);
-        let h_target = Cohomology::from_chain_complex(target);
-
-        for (&k, _) in &h_source.betti {
-            if h_source.betti_number(k) != h_target.betti_number(k) {
-                return false;
-            }
-        }
-        for (&k, _) in &h_target.betti {
-            if h_target.betti_number(k) != h_source.betti_number(k) {
-                return false;
-            }
-        }
-        true
+        source.is_quasi_isomorphism(target, &self.chain_map)
     }
 }
 
@@ -176,62 +158,41 @@ impl DerivedCategory {
         self.morphisms
             .iter()
             .filter(|&&(s, t, _)| s == source && t == target)
-            .map(|&(_, _, ref m)| m)
+            .map(|(_, _, m)| m)
             .collect()
     }
 
-    /// Compute Ext groups: Extⁿ(A, B) = Hom_{D(A)}(A, B[n]).
-    pub fn ext_group(&self, a_idx: usize, b_idx: usize, n: i32) -> usize {
-        let a = match self.objects.get(a_idx) {
-            Some(o) => o,
-            None => return 0,
-        };
-        let b_shifted = match self.objects.get(b_idx) {
-            Some(o) => o.shift(n),
-            None => return 0,
-        };
-
-        // Simplified: Extⁿ = dimension of Hom(A, B[n])
-        // which is the dimension of chain maps A → B[n]
-        // A chain map exists degree by degree, and the dimension is
-        // computed from the Hom complex
-        let mut dim = 0;
-        for (&k, &d_a) in &a.complex.dimensions {
-            let d_b = b_shifted.complex.dim(k);
-            dim += d_a * d_b;
-        }
-        dim
+    /// `dim Ext^n(a, b)` over a field: the sum over `k` of
+    /// `dim H^k(a) * dim H^(k+n)(b)`. `None` for a missing object or one that
+    /// is not a chain complex.
+    pub fn ext_group(&self, a_idx: usize, b_idx: usize, n: i32) -> Option<usize> {
+        let a = self.objects.get(a_idx)?.complex.betti_numbers()?;
+        let b = self.objects.get(b_idx)?.complex.betti_numbers()?;
+        a.iter().try_fold(0usize, |sum, (&k, &x)| {
+            let y = k
+                .checked_add(n)
+                .and_then(|m| b.get(&m))
+                .copied()
+                .unwrap_or(0);
+            sum.checked_add(x.checked_mul(y)?)
+        })
     }
 
-    /// Check if two objects are isomorphic in the derived category.
-    pub fn are_isomorphic(&self, a_idx: usize, b_idx: usize, tol: f64) -> bool {
-        let a = match self.objects.get(a_idx) {
-            Some(o) => o,
-            None => return false,
+    /// Over a field two complexes are isomorphic in the derived category
+    /// exactly when their Betti numbers agree. The tolerance is not used.
+    pub fn are_isomorphic(&self, a_idx: usize, b_idx: usize, _tol: f64) -> bool {
+        let betti = |i: usize| {
+            let mut b = self.objects.get(i)?.complex.betti_numbers()?;
+            b.retain(|_, v| *v > 0);
+            Some(b)
         };
-        let b = match self.objects.get(b_idx) {
-            Some(o) => o,
-            None => return false,
-        };
-
-        let h_a = a.cohomology();
-        let h_b = b.cohomology();
-
-        for (&k, &ba) in &h_a.betti {
-            if h_b.betti_number(k) != ba {
-                return false;
-            }
-        }
-        for (&k, &bb) in &h_b.betti {
-            if h_a.betti_number(k) != bb {
-                return false;
-            }
-        }
-        true
+        matches!((betti(a_idx), betti(b_idx)), (Some(a), Some(b)) if a == b)
     }
 
     /// The Verdier quotient: D(A)/B where B is a triangulated subcategory.
     /// This is represented as a new derived category.
+    /// Only removes the listed objects and their maps. This does not compute a
+    /// Verdier quotient.
     pub fn verdier_quotient(&self, subcategory_indices: &[usize]) -> DerivedCategory {
         let mut quotient = DerivedCategory::new(&format!("{} / subcategory", self.name));
 
@@ -258,6 +219,7 @@ impl DerivedCategory {
     }
 
     /// The homotopy category K(A): chain complexes with morphisms up to chain homotopy.
+    /// Returns a copy; no homotopy classes are identified.
     pub fn homotopy_category(&self) -> DerivedCategory {
         // In the homotopy category, we identify homotopic maps
         // Simplified: return a copy
@@ -300,6 +262,7 @@ impl DistinguishedTriangle {
     }
 
     /// Rotate the triangle: B → C → A[1] → B[1]
+    /// Shifts the labels and maps. Whether the triangle is exact is not checked.
     pub fn rotate(&self) -> Self {
         DistinguishedTriangle::new(
             self.b_idx,
@@ -322,6 +285,7 @@ impl DistinguishedTriangle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chain_complex::LinearMap;
 
     fn make_simple_complex(dim: usize, name: &str) -> DerivedObject {
         let mut dims = HashMap::new();
@@ -339,7 +303,7 @@ mod tests {
     #[test]
     fn test_derived_object_cohomology() {
         let obj = make_simple_complex(1, "Z");
-        let h = obj.cohomology();
+        let h = obj.cohomology().unwrap();
         assert_eq!(h.betti_number(0), 1);
     }
 
@@ -435,7 +399,7 @@ mod tests {
         let a = cat.add_object(make_simple_complex(1, "A"));
         let b = cat.add_object(make_simple_complex(1, "B"));
         let ext0 = cat.ext_group(a, b, 0);
-        assert_eq!(ext0, 1); // Hom(A, B) has dim 1
+        assert_eq!(ext0, Some(1)); // Hom(A, B) has dim 1
     }
 
     #[test]
