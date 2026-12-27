@@ -1,6 +1,6 @@
 [package]
 name = "lau-dg-algebra"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Small finite-dimensional graded algebras as matrices: cohomology by rank and axiom checks; no minimal models"
 homepage = "https://github.com/SuperInstance/lau-dg-algebra"
